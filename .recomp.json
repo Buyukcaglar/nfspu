@@ -1,0 +1,43 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Need for Speed: Porsche Unleashed",
+  "wikidata": "Q1341049",
+  "system": "PC (Windows)",
+  "type": "recomp",
+  "original": {
+    "region": "USA (Porsche Unleashed) and Europe (Porsche 2000), any PC disc release",
+    "revision": "nfs5.exe (2,002,989 bytes) and nfs5.dll (20,480 bytes) of Verok's unofficial patch v1.0.6 (by Verok, its author and owner), applied over the retail game; the sha256 is nfs5.exe's",
+    "sha256": "c318af393d4c2b7071a820ca3d69e956bbd94769b6e5c2e3e49f498ecbc94906"
+  },
+  "project": "Need for Speed: Porsche Unleashed native port (NFSPU)",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "PS3",
+    "PS Vita"
+  ],
+  "approach": "Static recompilation of Verok's patch v1.0.6 (nfs5.exe with nfs5.dll's changes applied) to byte-order-neutral C, with native renderer (OpenGL, RSX, GXM), sound, input and Win32 runtime; no emulator or compatibility layer",
+  "maintainers": [
+    {
+      "name": "Onur BUYUKCAGLAR",
+      "link": "https://github.com/Buyukcaglar"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "recomplauncher.json",
+      "format": "RecompLauncher"
+    }
+  ],
+  "tags": [
+    "need-for-speed",
+    "electronic-arts",
+    "racing",
+    "windows-98",
+    "2000",
+    "force-feedback",
+    "network-play",
+    "static-recompilation"
+  ],
+  "notes": "v1.0 (2026-12-20): first release for Windows, PS3 and PS Vita: native resolutions with Verok's widescreen, the game's best graphics settings, anti-aliasing and texture filtering, controllers with rumble, steering wheels with force feedback, LAN races between all three platforms. Game folders from every US and European PC disc release work, with Verok's patch v1.0.6 over them; the downloads contain no game data and none of the patch's files."
+}

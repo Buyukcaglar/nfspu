@@ -1,0 +1,37 @@
+/* nfspu.exe's resources. CMake fills in the version (CMakeLists.txt, project VERSION) and the paths.
+ * 1: the icon (tools/make_icon.py); RCDATA 2 to 4: the texts of the About box (host_win.c). */
+#include <winver.h>
+
+1 ICON "@CMAKE_SOURCE_DIR@/assets/nfspu.ico"
+1 24 "@CMAKE_SOURCE_DIR@/src/platform/pc/res/nfspu.manifest"
+2 RCDATA "@CMAKE_SOURCE_DIR@/LICENSE"
+3 RCDATA "@CMAKE_SOURCE_DIR@/NOTICE.md"
+4 RCDATA "@CMAKE_SOURCE_DIR@/THIRD_PARTY_NOTICES.md"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,0,0
+ PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,0,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Need for Speed: Porsche Unleashed (nfspu)"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "InternalName", "nfspu"
+            VALUE "LegalCopyright", "Port: Copyright (c) 2026 Onur Buyukcaglar"
+            VALUE "OriginalFilename", "nfspu.exe"
+            VALUE "ProductName", "Need for Speed: Porsche Unleashed"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

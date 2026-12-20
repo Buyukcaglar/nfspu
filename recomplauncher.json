@@ -1,0 +1,63 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Need for Speed: Porsche Unleashed (NFSPU native port)",
+  "repo": "Buyukcaglar/nfspu",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Need for Speed: Porsche Unleashed / Porsche 2000 with Verok's patch v1.0.6 unpacked over it: the game folder that holds nfs5.exe, nfs5.dll, fedata and gamedata.",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "nfs5.exe"
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "nfspu.exe"
+    ],
+    "args": [
+      "{input:game}"
+    ]
+  },
+  "saves": [
+    "{install}/USER/savedata",
+    "{install}/USER/fedata",
+    "{install}/USER/gamedata",
+    "{install}/USER/registry.txt"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{install}/USER"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/USER"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Saves and log",
+      "help": "Open the folder your saves, settings and the log (nfspu.log) are in.",
+      "open": "saves"
+    }
+  ],
+  "exit_codes": {
+    "1": "It couldn't start: the game folder doesn't hold the game with Verok's patch v1.0.6 (its nfs5.exe, nfs5.dll, fedata and gamedata). Unpack the patch into the game folder, or pick the patched folder on the game's page.",
+    "3": "The game stopped with an error. The log (nfspu.log in Saves and log) says why."
+  },
+  "system": {
+    "windows": {
+      "version": "10"
+    }
+  }
+}
