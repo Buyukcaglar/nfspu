@@ -12,6 +12,12 @@ compatibility layer.
 **Verok's patch** is the work of **Verok**, its original author and owner: the port's widescreen, its
 renderer choice and the patch's fixes are Verok's. See [NOTICE.md](NOTICE.md).
 
+| Windows (1920x1080) | PlayStation 3 (1920x1080, 4x anti-aliasing) | PS Vita (960x544) |
+|---|---|---|
+| ![Windows](screenshots/nfspu-windows-2.jpg) | ![PS3](screenshots/nfspu-ps3.jpg) | ![PS Vita](screenshots/nfspu-psvita.png) |
+
+Frames the port saved during races.
+
 ## Versions
 
 - **v1.0**, 2026-12-20: the first release, for Windows, PS3 and PS Vita.
@@ -94,9 +100,14 @@ well. Alt+Enter switches full screen.
 
 ## Play through a launcher (Windows)
 
-[RecompLauncher](https://recomplauncher.com): the release zip carries `recomplauncher.json`. The
-launcher asks for your game folder (the one with `nfs5.exe`, `nfs5.dll`, `fedata` and `gamedata`) and
-starts the port with it.
+- **[RecompLauncher](https://recomplauncher.com):** the release zip carries `recomplauncher.json`. The
+  launcher asks for your game folder (the one with `nfs5.exe`, `nfs5.dll`, `fedata` and `gamedata`) and
+  starts the port with it.
+- **[recomp-launcher](https://github.com/sp00nznet/recomp-launcher):** `launcher/launcher.json` and
+  `launcher/setup.ps1`. The setup checks the game folder, downloads the newest Windows release from this
+  repository (checked against GitHub's SHA-256) into `play\`, and writes
+  `Need for Speed Porsche Unleashed (recomp).cmd`, which starts it. By hand, from the repository's root:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File launcher\setup.ps1 -Game "C:\Games\Porsche"`.
 
 ## Build it yourself
 

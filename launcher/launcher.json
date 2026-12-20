@@ -1,0 +1,30 @@
+{
+  "title": "Need for Speed: Porsche Unleashed",
+  "repo": "Buyukcaglar/nfspu",
+  "accent": "#f2c200",
+  "note": {
+    "default": "Nothing is compiled: the setup downloads this project's newest Windows release from GitHub (about 8 MB) and points it at your game. It needs Need for Speed: Porsche Unleashed / Porsche 2000 with Verok's patch v1.0.6 unpacked over it: the folder that holds nfs5.exe, nfs5.dll, fedata and gamedata. Windows only."
+  },
+  "game": {
+    "name": "Need for Speed: Porsche Unleashed with Verok's patch v1.0.6",
+    "files": [
+      "nfs5.exe",
+      "nfs5.dll",
+      "fedata",
+      "gamedata"
+    ]
+  },
+  "setup": {
+    "windows": [
+      "powershell",
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "launcher\\setup.ps1",
+      "-Game",
+      "{game}"
+    ]
+  },
+  "play": "* (recomp).cmd"
+}
