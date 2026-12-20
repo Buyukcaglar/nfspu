@@ -6,8 +6,14 @@
   "type": "recomp",
   "original": {
     "region": "USA (Porsche Unleashed) and Europe (Porsche 2000), any PC disc release",
-    "revision": "nfs5.exe (2,002,989 bytes) and nfs5.dll (20,480 bytes) of Verok's unofficial patch v1.0.6 (by Verok, its author and owner), applied over the retail game; the sha256 is nfs5.exe's",
-    "sha256": "c318af393d4c2b7071a820ca3d69e956bbd94769b6e5c2e3e49f498ecbc94906"
+    "revision": "nfs5.exe (2,002,989 bytes) and nfs5.dll (20,480 bytes) of Verok's unofficial patch v1.0.6 (by Verok, its author and owner), applied over the retail game",
+    "sha1": "d288a4b6d1da47de83459c9b9835a8d8901e4a8b",
+    "files": [
+      {
+        "name": "nfs5.dll",
+        "sha1": "eec76dd77748cc89e14b80b286de391cbbf43bee"
+      }
+    ]
   },
   "project": "Need for Speed: Porsche Unleashed native port (NFSPU)",
   "status": "released",
@@ -21,6 +27,16 @@
     {
       "name": "Onur BUYUKCAGLAR",
       "link": "https://github.com/Buyukcaglar"
+    }
+  ],
+  "links": [
+    {
+      "label": "RecompLauncher",
+      "url": "https://recomplauncher.com"
+    },
+    {
+      "label": "RecompStore developer page",
+      "url": "https://recompstore.com/dev/buyukcaglar"
     }
   ],
   "launchers": [
