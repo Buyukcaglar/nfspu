@@ -239,7 +239,7 @@ int native_00598940(Cpu *c) {
  * (the Vita about 50 ms a frame, the PS3 about 40) falls behind in the first seconds and the game
  * drops it from the race. Positional (COMM_MODE 1) sends each car's position instead, and a slower
  * machine races to the end. The setting is the front end's COMM_MODE (0x657408, in the table of
- * named settings at 0x5D1E48); 0x6573E8 is 3 in a network race (0 in single and split-screen races,
+ * named settings at 0x5D1E48); 0x6573E8 is 3 in a network race (0 in single-player races,
  * which keep their own value). Every machine running the port sets it, whatever the host's lobby
  * chose, so they all agree. Called from the scheduler's checks (the run-token holder). */
 void rt_game_tick(void) {
