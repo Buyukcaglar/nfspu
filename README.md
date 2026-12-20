@@ -139,3 +139,6 @@ packages.
 - **Other components:** [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 By Onur BUYUKCAGLAR, with Anthropic Claude AI assistance.
+
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Play with RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="40"></picture></a>
+<a href="https://recompstore.com/dev/buyukcaglar"><img alt="RecompStore verified developer" src="https://recompstore.com/assets/press/verified-dark.svg" height="40"></a>
