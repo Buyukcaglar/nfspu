@@ -151,6 +151,16 @@ int rt_host_path(const char *guest, char *out, size_t outsz) {
         if (plat_is_dir(out) >= 0) return 1;
     }
     host_join(g_host_root, rel, out, outsz);
+    if (ieq(rel, "\\fe.txt") && g_user_root[0] && plat_is_dir(out) < 0) {
+        /* The disc's settings file, easily left out when the game is copied. Its "fe=1" is what starts
+         * the menus: without it the game went straight to a race with no track and quit (#4). The
+         * rest of it are values the game has defaults for, so this line stands in for a missing one. */
+        static int told;
+        FILE *f;
+        host_join(g_user_root, "\\port_fe.txt", out, outsz);
+        if (plat_is_dir(out) < 0 && (f = fopen(out, "wb")) != NULL) { fputs("fe=1\r\n", f); fclose(f); }
+        if (!told) { told = 1; rt_log("files: no fe.txt in the game folder: the port's own (fe=1) is used"); }
+    }
     return 1;
 }
 

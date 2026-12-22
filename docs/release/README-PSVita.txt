@@ -1,7 +1,7 @@
-Need for Speed: Porsche Unleashed - native PS Vita port, v1.0
+Need for Speed: Porsche Unleashed - native PS Vita port, v1.0.1
 https://github.com/Buyukcaglar/nfspu
 
-NFSPU-v1.0-PSVita-nodata.vpk is the program only. It is translated from Verok's unofficial patch
+NFSPU-v1.0.1-PSVita-nodata.vpk is the program only. It is translated from Verok's unofficial patch
 v1.0.6 for the game; Verok is the patch's original author and owner (LICENSES/NOTICE.md in the
 package). It contains none of the game's data and none of the patch's files: you need your own copy
 of Need for Speed: Porsche Unleashed / Porsche 2000 (a PC disc) and Verok's patch v1.0.6
@@ -18,7 +18,7 @@ NEEDS: a PS Vita or PlayStation TV with HENkaku/Enso and VitaShell, about 600 MB
 
    Make a game folder on a PC: FEDATA and GAMEDATA (and FE.TXT) from your game disc, with
    nfs5verok106.zip unpacked over them, replacing files. Copy these from it to ux0:data/NFSPU/GAME/ :
-       nfs5.exe   nfs5.dll   nfs5.ini   fedata   gamedata
+       nfs5.exe   nfs5.dll   nfs5.ini   fe.txt   fedata   gamedata
    (about 530 MB). Upper- or lower-case names both work. Updating the package later keeps them.
 
    The package carries its shaders compiled: no shader compiler (libshacccg.suprx) is needed.

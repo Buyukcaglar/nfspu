@@ -1,7 +1,7 @@
-Need for Speed: Porsche Unleashed - native PlayStation 3 port, v1.0
+Need for Speed: Porsche Unleashed - native PlayStation 3 port, v1.0.1
 https://github.com/Buyukcaglar/nfspu
 
-NFSPU-v1.0-PS3-NFSPU0001-nodata.pkg is the program only. It is translated from Verok's unofficial
+NFSPU-v1.0.1-PS3-NFSPU0001-nodata.pkg is the program only. It is translated from Verok's unofficial
 patch v1.0.6 for the game; Verok is the patch's original author and owner (USRDIR/LICENSES/NOTICE.md).
 It contains none of the game's data and none of the patch's files: you need your own copy of Need for
 Speed: Porsche Unleashed / Porsche 2000 (a PC disc) and Verok's patch v1.0.6 (nfs5verok106.zip).
@@ -19,7 +19,7 @@ example webMAN's, or a USB stick and a file manager).
    Make a game folder on a PC: FEDATA and GAMEDATA (and FE.TXT) from your game disc, with
    nfs5verok106.zip unpacked over them, replacing files. Copy these from it to
    /dev_hdd0/game/NFSPU0001/USRDIR/GAME/ :
-       nfs5.exe   nfs5.dll   nfs5.ini   fedata   gamedata
+       nfs5.exe   nfs5.dll   nfs5.ini   fe.txt   fedata   gamedata
    (about 530 MB). Upper- or lower-case names both work. Updating the package later keeps them.
 
 3. CONTROLS (DUALSHOCK 3)

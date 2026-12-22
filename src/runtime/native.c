@@ -17,13 +17,25 @@
 
 static uint32_t hud_real_w, hud_real_h;     /* the real size while the HUD's is in place, else 0 */
 
-static void hud_call(Cpu *c, void (*f)(Cpu *)) {
-    static int lines;                       /* the HUD's screen height; port.txt hud_size = 50..200 percent */
-    uint32_t w = LD32(SCREEN_W), h = LD32(SCREEN_H);
+static int hud_lines(void) {                /* the HUD's screen height; port.txt hud_size = 50..200 percent */
+    static int lines;
     if (!lines) {
         int pct = rt_cfg_int("hud_size", 100);
         lines = 60000 / (pct < 50 ? 50 : pct > 200 ? 200 : pct);
     }
+    return lines;
+}
+
+/* The race's pointer and its dialogs' buttons (the pause menu) are the HUD's: their places count on its
+ * screen, so a pointer position on the real one is made smaller by this. */
+float hud_pointer_scale(void) {
+    uint32_t h = hud_real_h ? hud_real_h : LD32(SCREEN_H);
+    return h > (uint32_t)hud_lines() ? (float)hud_lines() / (float)h : 1.0f;
+}
+
+static void hud_call(Cpu *c, void (*f)(Cpu *)) {
+    int lines = hud_lines();
+    uint32_t w = LD32(SCREEN_W), h = LD32(SCREEN_H);
     if (hud_real_w || h <= (uint32_t)lines) { f(c); return; }
     hud_real_w = w; hud_real_h = h;
     ST32(SCREEN_W, (uint32_t)lround((double)w * lines / h)); ST32(SCREEN_H, (uint32_t)lines);
