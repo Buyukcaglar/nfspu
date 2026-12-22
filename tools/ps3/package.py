@@ -21,7 +21,7 @@ from ps3env import ROOT, WORK, SCETOOL, tool, env  # noqa: E402
 TITLE = 'Need for Speed: Porsche Unleashed'
 TITLE_ID = 'NFSPU0001'
 CONTENT_ID = 'UP0001-NFSPU0001_00-NFSPUPS3NATIVE01'
-APP_VER = '01.00'
+APP_VER = '01.01'
 OUT = os.path.join(WORK, 'ps3')
 DEFAULT_DATA = os.path.join(WORK, 'game')      # the disc's fedata + gamedata and the baked program
 # Game data shipped in USRDIR/GAME: the program image (loaded as data by the runtime: nfs5_baked.exe, or

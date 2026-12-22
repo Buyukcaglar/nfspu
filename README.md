@@ -20,6 +20,10 @@ Frames the port saved during races.
 
 ## Versions
 
+- **v1.0.1**, 2026-12-22: the pointer no longer follows the steering in a race, the PS3 and PS Vita start
+  without `FE.TXT`, Logitech RS50 pedals.
+  [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.1),
+  [notes](docs/RELEASE_NOTES_v1.0.1.md).
 - **v1.0**, 2026-12-20: the first release, for Windows, PS3 and PS Vita.
   [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0),
   [notes](docs/RELEASE_NOTES_v1.0.md).
@@ -61,9 +65,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFSPU-v1.0-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFSPU-v1.0-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFSPU-v1.0-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFSPU-v1.0.1-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFSPU-v1.0.1-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFSPU-v1.0.1-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 Every platform needs a **game folder**: the game's data with Verok's patch v1.0.6 unpacked over it.
 
@@ -74,9 +78,9 @@ Every platform needs a **game folder**: the game's data with Verok's patch v1.0.
 3. Point the port at it:
    - **Windows:** drag the folder onto `nfspu.exe` once (it is remembered), or unpack the release's
      `NFSPU` folder into the game folder and double-click `nfspu.exe` there.
-   - **PS3:** copy `nfs5.exe`, `nfs5.dll`, `nfs5.ini`, `fedata` and `gamedata` to
+   - **PS3:** copy `nfs5.exe`, `nfs5.dll`, `nfs5.ini`, `fe.txt`, `fedata` and `gamedata` to
      `/dev_hdd0/game/NFSPU0001/USRDIR/GAME/`.
-   - **PS Vita:** copy the same five to `ux0:data/NFSPU/GAME/`.
+   - **PS Vita:** copy the same six to `ux0:data/NFSPU/GAME/`.
 
 The port checks that `nfs5.exe` and `nfs5.dll` are those of Verok's patch v1.0.6, and says so when they
 are not.

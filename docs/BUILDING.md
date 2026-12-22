@@ -115,8 +115,8 @@ python -I tools/vita/build_vita.py --full               (also nfspu_full.vpk, wi
 ## 7. Release files
 
 ```
-python -I tools/release.py --version 1.0
+python -I tools/release.py --version 1.0.1
 ```
 
-It builds all three and writes the release files to `_work/release/v1.0`: the Windows zip, the PS3 PKG
+It builds all three and writes the release files to `_work/release/v1.0.1`: the Windows zip, the PS3 PKG
 and the Vita VPK, none with game data or the patch's files, with `SHA256SUMS.txt`.

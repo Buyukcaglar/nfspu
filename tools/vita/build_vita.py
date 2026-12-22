@@ -32,7 +32,7 @@ OUT = os.path.join(WORK, 'vita')
 TITLE = 'Need for Speed: Porsche Unleashed'
 SHORT_TITLE = TITLE                    # the name under the bubble: the full title (owner's request)
 TITLE_ID = 'NFSPU0001'
-APP_VER = '01.00'
+APP_VER = '01.01'
 
 SRCS = ['src/x86/x86.c', 'src/runtime/core.c', 'src/runtime/galloc.c', 'src/runtime/sched.c', 'src/runtime/win_kernel.c',
         'src/runtime/win_misc.c', 'src/runtime/win_more.c', 'src/runtime/win_reg.c', 'src/runtime/win_sock.c', 'src/platform/net_bsd.c',
@@ -122,9 +122,8 @@ def frame(fid, text, attrs, style):
 
 
 def display_version():
-    """APP_VER as players read it: 01.00 -> v1.0, 01.23 -> v1.23"""
-    major, minor = APP_VER.split('.')
-    return 'v%d.%s' % (int(major), minor.rstrip('0') or '0')
+    """the version as players read it (APP_VER has room for two numbers only: v1.0.1 is 01.01)"""
+    return 'v' + version()
 
 
 def template():

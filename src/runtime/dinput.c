@@ -393,6 +393,18 @@ static void mouse_sample(void);
  * clicks. That is all the consoles have for the menus, and it serves a PC with only a pad too. A
  * real mouse still works alongside: whichever moved last sets the place. Not while the controller
  * screen waits for a new control, which takes the pad's buttons itself. */
+/* In a race the pad drives, so it leaves the pointer alone (#1, #3: the pointer ran across the
+ * screen with the steering) except where the game itself keeps the pointer on the screen (0x425810): the
+ * replay's view (RACE_VIEW 2) or a dialog open, such as the pause menu (DIALOGS, a vector's begin and
+ * end). In any view of a replay (REPLAY 2 and up) the pad has nothing to drive either. */
+#define RACE_VIEW 0x00657424u
+#define REPLAY 0x005E99F4u
+#define DIALOGS 0x0060C9C4u
+static int pad_drives(void) {
+    uint32_t d = LD32(DIALOGS);
+    if (!rt_race_display || LD32(RACE_VIEW) == 2 || (int32_t)LD32(REPLAY) >= 2) return 0;
+    return !d || LD32(d) == LD32(d + 4);
+}
 static void pad_pointer(void) {
     static uint32_t last_ms, held;
     const InputPad *p = &g_menu_pad;
@@ -402,6 +414,11 @@ static void pad_pointer(void) {
     if (input_script_pointer(&g_mouse.u, &g_mouse.v)) g_mouse.moved = 3;
     if (dt > 0.1f) dt = 0;              /* a gap (loading, the race): no time passed for the pointer */
     if (!p->connected || remap_waiting()) { held = 0; return; }
+    if (pad_drives()) {
+        if (held & 1u << PAD_CROSS) g_mouse.buttons &= ~1u;     /* let go of a click it was holding */
+        held = b & 1u << PAD_CROSS;     /* held on into the pause menu: not a click there */
+        return;
+    }
     {   /* the stick: a dead zone, then speed growing with the square of the push, up to 1.2 screens a
          * second across (the menus are 4:3, so vertical speed is scaled to match) */
         float x = (float)p->lx / 32767.0f, y = (float)p->ly / 32767.0f, m = sqrtf(x * x + y * y);
@@ -429,6 +446,7 @@ static void pad_pointer(void) {
         held ^= 1u << PAD_CROSS;
     }
 }
+float hud_pointer_scale(void);          /* native.c */
 static void pump_mouse_msgs(void) {
     static const uint16_t MSG[3][2] = {{0x202, 0x201}, {0x205, 0x204}, {0x208, 0x207}};   /* WM_*BUTTONUP, DOWN */
     static uint32_t pos;
@@ -441,6 +459,7 @@ static void pump_mouse_msgs(void) {
     if (g_mouse.moved) {
         float x = g_mouse.u * (float)(int32_t)LD32(WIN_MOUSE_MAX_X), y = g_mouse.v * (float)(int32_t)LD32(WIN_MOUSE_MAX_Y);
         g_mouse.moved = 0;
+        if (rt_race_display) { float k = hud_pointer_scale(); x *= k; y *= k; }
         pos = (uint32_t)(x < 0 ? 0 : x) | (uint32_t)(y < 0 ? 0 : y) << 16;
         win_post_mouse(0x200, keys, pos);
     }

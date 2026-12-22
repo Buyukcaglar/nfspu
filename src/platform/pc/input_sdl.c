@@ -68,6 +68,11 @@ static void script_run(void) {           /* under g_m */
     keyq_script_run(x86_det || rt_fixclock ? rt_guest_ms() : SDL_GetTicks());   /* det mode: the virtual clock */
 }
 
+/* wheels neither SDL's list nor their name tells: Logitech's RS50 ("RS50 Base for PlayStation/PC", #2) */
+static int is_rs50(SDL_Joystick *j) {
+    return SDL_JoystickGetVendor(j) == 0x046d && (SDL_JoystickGetProduct(j) == 0xc276 || SDL_JoystickGetProduct(j) == 0xc275);
+}
+
 static uint8_t dik_of(SDL_Scancode s) {
     static const struct { SDL_Scancode s; uint8_t d; } map[] = {
         {SDL_SCANCODE_ESCAPE, 0x01}, {SDL_SCANCODE_1, 0x02}, {SDL_SCANCODE_2, 0x03}, {SDL_SCANCODE_3, 0x04},
@@ -122,6 +127,9 @@ void input_sdl_init(void) {
             !SDL_strcasestr(getenv("NFS5_TEST_WHEEL_NAME"), "racing")) d.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;   /* a joystick (#22) */
         d.vendor_id = 0x046d; d.product_id = 0xc24f;   /* a G29 */
         if (d.type == SDL_JOYSTICK_TYPE_FLIGHT_STICK) { d.vendor_id = 0x044f; d.product_id = 0xb67c; }   /* a T.Flight Hotas 4 */
+        if (getenv("NFS5_TEST_WHEEL_NAME") && strstr(getenv("NFS5_TEST_WHEEL_NAME"), "RS50")) {   /* X, Z, Rx, Ry, Rz (#2) */
+            d.type = SDL_JOYSTICK_TYPE_UNKNOWN; d.product_id = 0xc276; d.vendor_id = 0x046d; d.naxes = 5;
+        }
         d.name = getenv("NFS5_TEST_WHEEL_NAME") ? getenv("NFS5_TEST_WHEEL_NAME") : "Test wheel";
         if (SDL_JoystickAttachVirtualEx(&d) < 0) rt_log("input: test wheel: %s", SDL_GetError());
     }
@@ -152,8 +160,14 @@ static void test_wheel(SDL_Joystick *j, int start) {   /* under g_m */
         for (i = 0; i < 25; i++) SDL_JoystickSetVirtualButton(j, i, (buttons >> i) & 1);
     } else if (!start && SDL_GetTicks() >= 5000) sscanf(t, "%f,%f,%f", &st, &gas, &brk);
     SDL_JoystickSetVirtualAxis(j, 0, (Sint16)(st * 32767));
-    SDL_JoystickSetVirtualAxis(j, 1, (Sint16)(32767 - gas * 65535));
-    SDL_JoystickSetVirtualAxis(j, 2, (Sint16)(32767 - brk * 65535));
+    if (is_rs50(j)) {                    /* hand brake and clutch at rest; the pedals rest at the low end */
+        SDL_JoystickSetVirtualAxis(j, 1, -32768); SDL_JoystickSetVirtualAxis(j, 4, -32768);
+        SDL_JoystickSetVirtualAxis(j, 2, (Sint16)(gas * 65535 - 32768));
+        SDL_JoystickSetVirtualAxis(j, 3, (Sint16)(brk * 65535 - 32768));
+    } else {
+        SDL_JoystickSetVirtualAxis(j, 1, (Sint16)(32767 - gas * 65535));
+        SDL_JoystickSetVirtualAxis(j, 2, (Sint16)(32767 - brk * 65535));
+    }
     SDL_JoystickUpdate();                /* the test runs on the game thread: apply the values now */
 }
 
@@ -263,7 +277,7 @@ static void wheel_open(int index) {      /* under g_m */
     n = SDL_JoystickNumAxes(j);
     if (n > 16) n = 16;
     g_wheel_naxes = n;
-    g_wheel_is_wheel = SDL_JoystickGetType(j) == SDL_JOYSTICK_TYPE_WHEEL ||
+    g_wheel_is_wheel = SDL_JoystickGetType(j) == SDL_JOYSTICK_TYPE_WHEEL || is_rs50(j) ||
                        (SDL_JoystickName(j) && (SDL_strcasestr(SDL_JoystickName(j), "wheel") || SDL_strcasestr(SDL_JoystickName(j), "racing")));
     g_wheel_steer = rt_cfg_int("wheel_steer", 0);
     if (g_wheel_steer < 0 || g_wheel_steer >= n) g_wheel_steer = 0;
@@ -282,6 +296,11 @@ static void wheel_open(int index) {      /* under g_m */
             SDL_GameControllerClose(gc);
         }
     }
+    /* The RS50's pedals are Rx (accelerator), Ry (brake) and Rz (clutch); its hand brake, Z, comes before
+     * them and rests at one end as they do, so the first such axis is not the accelerator (#2). SDL
+     * numbers the axes a device has in the order X, Y, Z, Rx, Ry, Rz: X alone goes before, or X and Z, or
+     * all three. */
+    if (is_rs50(j) && n >= 4) { g_wheel_cfg_gas = n >= 6 ? 3 : n - 3; g_wheel_cfg_brake = g_wheel_cfg_gas + 1; }
     if ((axis_cfg = rt_cfg_int("wheel_gas", -1)) >= 0 && axis_cfg < n) g_wheel_cfg_gas = axis_cfg;
     if ((axis_cfg = rt_cfg_int("wheel_brake", -1)) >= 0 && axis_cfg < n) g_wheel_cfg_brake = axis_cfg;
     g_wheel_scale = 1.0f;
@@ -301,7 +320,8 @@ static void wheel_open(int index) {      /* under g_m */
     g_haptic = SDL_JoystickIsHaptic(j) == SDL_TRUE ? SDL_HapticOpenFromJoystick(j) : NULL;
     if (g_haptic) {
         g_haptic_ok = SDL_HapticQuery(g_haptic);
-        g_haptic_emulate = !(g_haptic_ok & SDL_HAPTIC_SPRING) || !(g_haptic_ok & SDL_HAPTIC_SINE);
+        g_haptic_emulate = !(g_haptic_ok & SDL_HAPTIC_SPRING) || !(g_haptic_ok & SDL_HAPTIC_SINE) ||
+                           (rt_cfg_int("wheel_own_spring", 1) == 0 && (g_haptic_ok & SDL_HAPTIC_CONSTANT));
         if (g_haptic_emulate && !(g_haptic_ok & SDL_HAPTIC_CONSTANT)) {
             rt_log("input: the wheel has neither spring and sine nor constant force effects: no forces");
             SDL_HapticClose(g_haptic); g_haptic = NULL;
@@ -586,6 +606,8 @@ static void read_wheel(InputPad *pad) {  /* under g_m */
     if (!g_wheel_is_wheel) {            /* a joystick: its own axes as well (#22) */
         pad->jraw = 1;
         for (i = 0; i < 6; i++) pad->jaxis[i] = i < g_wheel_naxes ? SDL_JoystickGetAxis(g_wheel, i) : 0;
+        /* a pedal in Y's place rests at one end: as Y it read full gas or full brake for ever (#2) */
+        if (g_wheel_naxes > 1 && (!g_wheel_known[1] || g_wheel_rest[1])) pad->jaxis[1] = 0;
     }
     if (g_wheel_lever >= 0 && g_wheel_is_wheel) {   /* a joystick's Y reaches the game as Y itself (#22) */
         int v = SDL_JoystickGetAxis(g_wheel, g_wheel_lever);   /* -32768..32767: -v >> 7 reaches 256 */
