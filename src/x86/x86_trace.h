@@ -16,4 +16,32 @@ void x86_trace_enter(struct Cpu *c, unsigned int addr);   /* the same, as a func
         x86_trace_ring[p_ & (X86_TRACE_N - 1u)] = (a);                                     \
         if (__builtin_expect(x86_enter_all | !(p_ & 63u), 0)) x86_enter_slow(c, (a));      \
     } while (0)
+/* The form for translated functions, whose ESP is a local. On the PS3 the entry is only a test of the
+ * flag: a host thread sets it twice a millisecond (plat_ps3.c), which paces the scheduling points,
+ * and the ring holds only the entries that took the slow path. */
+#if defined(__PPU__) && !defined(X86_PROF_BUILD)
+#ifdef X86_CODE_PF                      /* tools/ps3/codepf.py: a routine called a few times a frame asks for its next code lines */
+static inline __attribute__((always_inline)) void x86_code_pf(int n) {
+    unsigned long at;
+    int k;
+    __asm__ volatile("lis %0,0f@ha\n\taddi %0,%0,0f@l\n0:" : "=b"(at));
+#if __GNUC__ >= 8
+#pragma GCC unroll 8
+#endif
+    for (k = 1; k <= n; k++) __asm__ volatile("dcbt 0,%0" : : "r"(at + 128u * (unsigned long)k));
+}
+#include "nfs5_codepf.h"
+#define X86_PF(a) X86_PF_##a
+#else
+#define X86_PF(a)
+#endif
+#define X86_ENTERR(a) do { X86_PF(a) if (__builtin_expect(x86_enter_all, 0)) { c->r[4] = r_esp; x86_enter_paced(c, (a)); } } while (0)
+void x86_enter_paced(struct Cpu *c, unsigned int addr);
+#else
+#define X86_ENTERR(a) do {                                                                 \
+        unsigned int p_ = ++x86_trace_pos;                                                 \
+        x86_trace_ring[p_ & (X86_TRACE_N - 1u)] = (a);                                     \
+        if (__builtin_expect(x86_enter_all | !(p_ & 63u), 0)) { c->r[4] = r_esp; x86_enter_slow(c, (a)); } \
+    } while (0)
+#endif
 #endif

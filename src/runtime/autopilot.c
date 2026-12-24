@@ -79,6 +79,12 @@ int autopilot_drive(InputPad *pad) {
     return 1;
 }
 
+/* car n's place on the ground (NFS5_PACELOG); left alone when there is no such car */
+void autopilot_car_pos(int n, float *xz) {
+    uint32_t a = CAR(n);
+    if (car_ok(a)) { xz[0] = LDF32(a + CAR_POS); xz[1] = LDF32(a + CAR_POS + 8); }
+}
+
 void autopilot_carlog(void) {
     static uint32_t t;
     uint32_t now = rt_guest_ms(), me;

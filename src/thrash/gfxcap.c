@@ -75,6 +75,10 @@ void gfxcap_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     mix(st, sizeof st); mix32(s->fog_color); mix32((uint32_t)prim); mix32(n);
     mix(v, (size_t)n * sizeof *v);      /* GfxVertex has no padding: eight 4-byte fields */
     cmd("draw", (uint32_t)s->tex, n);
+    if (logf && frame_no >= log_a && frame_no <= log_b && getenv("NFS5_CMDLOG_VERTS")) {     /* the vertices too, as raw words */
+        const uint32_t *w = (const uint32_t *)v; uint32_t i;
+        for (i = 0; i < n * 8u; i++) fprintf(logf, "%s%08x%s", i % 8u ? " " : "  v ", w[i], i % 8u == 7u ? "\n" : "");
+    }
     gfx_draw(s, prim, v, n);
 }
 void gfxcap_present(int vsync) {

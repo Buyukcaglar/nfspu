@@ -126,6 +126,10 @@ int native_00411c20(Cpu *c) {               /* the keyboard's reader: key code (
     return 1;
 }
 
+#ifdef __ALTIVEC__
+#include "mixvec.h"
+#define MV(a) (x86_mem + (uint32_t)(a))
+#endif
 /* ---- the sound mixer's resampler ----------------------------------------------------------------- */
 /* 0x59CC60 (cdecl): resample one voice into float output with a Catmull-Rom curve, stepping a 16.16
  * position. Arguments: count, the source samples (floats), the output, the sample index (in/out), its
@@ -138,8 +142,20 @@ int native_0059cc60(Cpu *c) {
     uint32_t src = LD32(ESP + 8), dst = LD32(ESP + 12), pidx = LD32(ESP + 16), pfrac = LD32(ESP + 20);
     uint32_t step = LD32(ESP + 24) << 16 | LD32(ESP + 28) >> 16, frac = LD32(pfrac) >> 16, idx = LD32(pidx);
     const double k = (double)0.000015258f;  /* the game's 1/65536, as it stores it */
+#ifdef __ALTIVEC__
+    int vec = !(((uintptr_t)MV(src) | (uintptr_t)MV(dst)) & 3);
+#endif
     for (; n > 0; n--) {
         uint32_t a = src + idx * 4u;
+#ifdef __ALTIVEC__
+        if (vec && n >= 4 && !((uintptr_t)MV(dst) & 15)) {      /* four at a time (mixvec.h), in single precision */
+            int m = n & ~3;
+            mv_resample(MV(dst), MV(src), &idx, &frac, step, m);
+            ST32(pidx, idx);
+            dst += 4u * (uint32_t)m; n -= m - 1;                /* the loop takes one off */
+            continue;
+        }
+#endif
         double t = (double)frac * k, t2 = t * t;
         double sm = LDF32(a - 4), s0 = LDF32(a), s1 = LDF32(a + 4), s2 = LDF32(a + 8);
         double v = ((s0 - s1) * 3.0 - sm + s2) * 0.5 * (t2 * t);
@@ -182,6 +198,27 @@ int native_0059a5a0(Cpu *c) {
         uint32_t h = LD8(in), f = h >> 4, tab = 0x6B04C0u + ((h & 0xF) << 6), i;
         double a = LDF32(0x5E3B28u + 4 * f), b = LDF32(0x5E3B38u + 4 * f);
         ST32(st, LD32(st) - 0x1C);
+#ifdef __PPU__
+        {   /* the same, with every value through memory once, far from its use: a float written and
+             * read back at once, or byte-swapped on its own, stalls the PPU each time */
+            union { uint32_t u[28]; float f[28]; } q, o;
+            double p1, p2;
+            union { uint32_t u; float f; } h1, h2;
+            h1.u = LD32(out - 4); h2.u = LD32(out - 8);
+            for (i = 0; i < 14; i++) {
+                uint32_t by = LD8(in + 1 + i);
+                q.u[2 * i] = LD32(tab + 4 * (by >> 4)); q.u[2 * i + 1] = LD32(tab + 4 * (by & 0xF));
+            }
+            __asm__ volatile("" : "+m"(q), "+m"(h1), "+m"(h2));
+            p1 = h1.f; p2 = h2.f;
+            for (i = 0; i < 28; i++) {
+                float s = (float)(p1 * a + q.f[i] + p2 * b);
+                o.f[i] = s; p2 = p1; p1 = s;
+            }
+            __asm__ volatile("" : "+m"(o));
+            for (i = 0; i < 28; i++) ST32(out + 4 * i, o.u[i]);
+        }
+#else
         for (i = 0; i < 14; i++) {
             uint32_t by = LD8(in + 1 + i), o = out + 8 * i;
             double p1 = LDF32(o - 4), p2 = LDF32(o - 8), s;
@@ -189,6 +226,7 @@ int native_0059a5a0(Cpu *c) {
             s = LDF32(o);
             STF32(o + 4, (float)(s * a + LDF32(tab + 4 * (by & 0xF)) + p1 * b));
         }
+#endif
         in += 15; out += 0x70; ran = 1;
     }
     /* With nothing to do, the code reads the history back at out + 8 * (the caller's ECX): mostly some
@@ -213,6 +251,21 @@ int native_0059ba70(Cpu *c) {
     int32_t n = (int32_t)LD32(ESP + 4);
     double g = LDF32(ESP + 8);
     uint32_t src = LD32(ESP + 12), dst = LD32(ESP + 16);
+#ifdef __ALTIVEC__
+    if (n >= 8 && !(((uintptr_t)MV(src) | (uintptr_t)MV(dst) | (uintptr_t)MV(ESP)) & 3) &&
+        (dst + 4u * (uint32_t)n <= src || src + 4u * (uint32_t)n <= dst)) {
+        int i = 0, m;                       /* apart, so the order does not matter: from the start, four at a time */
+        mv_f gain = (mv_f)vec_splat((__vector float)mv_ld(MV(ESP + 8)), 0);
+        for (; (uintptr_t)MV(dst + 4u * (uint32_t)i) & 15; i++)
+            STF32(dst + 4u * (uint32_t)i, (float)(LDF32(src + 4u * (uint32_t)i) * g + LDF32(dst + 4u * (uint32_t)i)));
+        m = (n - i) & ~3;
+        mv_mix(MV(dst + 4u * (uint32_t)i), MV(src + 4u * (uint32_t)i), gain, m);
+        for (i += m; i < n; i++)
+            STF32(dst + 4u * (uint32_t)i, (float)(LDF32(src + 4u * (uint32_t)i) * g + LDF32(dst + 4u * (uint32_t)i)));
+        ESP += 4;
+        return 1;
+    }
+#endif
     while (n & 3) {
         uint32_t k = 4u * (uint32_t)(n - 1);
         STF32(dst + k, (float)(LDF32(src + k) * g + LDF32(dst + k)));
@@ -232,17 +285,25 @@ int native_0059ba70(Cpu *c) {
     return 1;
 }
 
-/* 0x598940: mix every playing voice into the next block. With rt_par_sound (USER/parsound,
+/* 0x598940: mix every playing voice into the next block. With rt_par_sound (PS3: port.txt parsound, on; Vita: USER/parsound, off;
  * NFS5_PAR_SOUND=1) the run token goes to another thread meanwhile, so the mixing runs beside the
- * game thread (sched.c rt_par_begin; never in deterministic mode). Experimental and off: on the PS3
- * it deadlocked at start-up. The sound thread mixes inside the game's sound lock (0x6B1800), and
- * the mixer reaches the game's file streaming, which takes 0x910C40; the game thread held that one
- * while loading and waited for the sound lock. Under the run token the two rarely meet like that. */
+ * game thread (sched.c rt_par_begin; never in deterministic mode).
+ * The sound thread mixes inside the game's sound lock (0x6B1800), and the mixer reaches the game's
+ * file streaming, which has a lock of its own; the game thread takes the two the other way round
+ * while loading, and the first version deadlocked there. So the scheduler learns the locks the mixer
+ * takes while it still runs under the token, and a region starts only with all of them in hand
+ * (rt_mix_lock): the mixer then never waits for a lock inside it. When another thread holds one, or
+ * none is known yet, the block is mixed under the token as before. */
+int rt_no_mix;                          /* USER/nomix (measurement only): what the frame costs without any mixing; the sound is wrong */
 int native_00598940(Cpu *c) {
+    int par;
+    if (rt_no_mix) { ESP += 4; return 1; }
     if (!rt_par_sound) return 0;
-    rt_par_begin(c);
+    par = rt_mix_lock(c);
+    if (par) rt_par_begin(c);
     nfs5_00598940_lifted(c);
-    rt_par_end(c);
+    if (par) rt_par_end(c);
+    rt_mix_unlock(c);
     return 1;
 }
 

@@ -52,7 +52,28 @@ void rt_det_audio(const int16_t *stereo, uint32_t frames) {
 }
 static uint32_t g_det_slice, g_det_frames, g_det_end;
 uint32_t rt_det_hash_every = 1;         /* hash guest memory every n frames (the PS3 sets 60: 112 MB a hash) */
+/* NFS5_DET_CLOCK=frames (PS3: "frames" after the number in USER/det): the virtual clock moves 1/60 s a presented frame instead of 1 us a call, and the
+ * threads switch at the first call after it. Natives make fewer calls than the code they stand for, so
+ * only this way do a build with them and one without run the same race. A wait that makes calls but
+ * never sleeps or presents still ends: from 200,000 calls without a frame on (loading), the clock moves
+ * 1 ms every 1,000 calls; the next frame then rounds it up to 20 whole seconds (10 ms after a short
+ * wait, as the race has them), the same in both builds. */
+int rt_det_by_frame;
+static int g_det_switch, g_det_waited;
+static uint64_t g_det_target;           /* the clock goes there 1 ms at a time, so that every timer tick on the way runs */
 void x86_det_tick(Cpu *c) {
+    if (rt_det_by_frame) {
+        if (++g_det_slice >= 200000u) { g_det_slice = 199000u; rt_det_us += 1000; g_det_switch = 1; g_det_waited++; }
+        if (g_det_switch) {
+            uint64_t to = g_det_target;     /* the other threads come here too: only this one moves the clock */
+            g_det_switch = 0; g_det_target = 0;
+            do {
+                if (rt_det_us < to) rt_det_us += to - rt_det_us < 1000u ? to - rt_det_us : 1000u;
+                rt_yield(c);
+            } while (rt_det_us < to);
+        }
+        return;
+    }
     rt_det_us++;
     if (++g_det_slice >= 1000u) { g_det_slice = 0; rt_yield(c); }
 }
@@ -68,6 +89,8 @@ void rt_det_start(void) {
     return;
 #endif
     x86_det = 1;
+    { const char *k = getenv("NFS5_DET_CLOCK"); if (k) rt_det_by_frame = !strcmp(k, "frames"); }
+    { const char *k = getenv("NFS5_DET_HASH"); if (k && atoi(k) > 0) rt_det_hash_every = (uint32_t)atoi(k); }   /* hash every n frames */
     g_det_end = e ? (uint32_t)atoi(e) : 0;
     rt_log("det: deterministic mode%s", g_det_end ? "" : " (no frame limit)");
 }
@@ -82,6 +105,10 @@ void rt_det_frame(void) {
     autopilot_carlog();                 /* debug aid, off unless switched on (autopilot.h) */
     if (!x86_det) return;
     g_det_frames++;
+    if (rt_det_by_frame) {
+        uint64_t to = rt_det_us;
+        if (g_det_waited) { uint32_t k = g_det_waited > 100 ? 20000000u : 10000u; g_det_waited = 0; to = (to / k + 1u) * k; }
+        g_det_target = to + 16667u; g_det_slice = 0; g_det_switch = 1; }
     if (rt_det_hash_every > 1 && g_det_frames % rt_det_hash_every) { det_aud_h = 0xcbf29ce484222325ull; det_aud_n = 0; goto det_end; }
     for (;;) {                          /* the arena in address order, skipping every guest stack */
         uint32_t next = g_arena_size, skip_to = 0;
@@ -175,6 +202,12 @@ static int g_prof, g_timers;
 volatile int x86_prof_on;
 int rt_prof_on(void) { return g_prof; }
 static uint32_t prof_key[PROF_N], prof_smp[PROF_N], prof_incl[PROF_N], prof_call[PROF_N];
+static uint32_t prof_slow[PROF_N][4], prof_slow_n;
+static uint16_t prof_fr[PROF_N];        /* inclusive samples of the frame at hand */
+static double prof_cov[PROF_N][3], prof_cw, prof_cww;      /* sums over race frames: samples, samples x frame ms, calls x frame ms; frame ms, squared */
+static uint32_t prof_cn;
+/* the same over the slow frames alone (prof_take); [3]: calls up to the last frame */
+static uint32_t prof_tot[PROF_N][3];    /* over the measured race: self samples, inclusive samples, calls (USER/prof.csv) */
 static volatile uint32_t smp[SMP_N], smp_w;     /* per sample: depth n, then n addresses, top first */
 static uint32_t smp_r;
 typedef struct PStack {
@@ -281,13 +314,58 @@ void rt_prof_timers(const char *list) {
 int rt_prof_timers_on(void) { return g_timers; }
 
 /* end of a frame (rt_frame_stat): per timed function, how often it ran in this frame */
-static void prof_frame_end(void) {
+static void prof_frame_end(uint32_t us) {
     uint32_t t;
+    static int line = -1;                   /* NFS5_TIMELINE=1 or port.txt timeline=1: each race frame's calls of the timed functions */
+    if (line < 0) line = getenv("NFS5_TIMELINE") != NULL || rt_cfg_int("timeline", 0);
+    if (line && rt_race_frame()) {
+        char b[200]; int n = 0;
+        for (t = 0; t < g_ntim; t++) n += snprintf(b + n, sizeof b - (size_t)n, " %u", tim_frame[t]);
+        rt_log("timeline %u: %u us,%s", rt_race_frame(), us, b);
+    }
     for (t = 0; t < g_ntim; t++) { tim_hist[t][tim_frame[t] > 5 ? 5 : tim_frame[t]]++; tim_frame[t] = 0; }
 }
 
+/* The samples taken since the last call, counted; at a frame's end, so that the ring never overflows. A
+ * race frame of over 1.3 times the usual frame is slow, and counted apart as well. */
+static uint32_t prof_total;
+static void prof_take(uint64_t frame_us) {
+    static uint32_t usual;
+    uint32_t w = smp_w, us = (uint32_t)frame_us, k;
+    int slow = us && usual && us > usual + usual * 3 / 10 && rt_race_frame() > 30;
+    if (us && !slow) usual = usual ? usual + ((int32_t)(us - usual)) / 8 : us;
+    else if (us) usual += usual / 100;          /* so that a lasting change is followed */
+    while (smp_r != w) {
+        uint32_t n = smp[smp_r++ & (SMP_N - 1)], i, j, seen[48];
+        if (n > 48 || (uint32_t)(w - smp_r) < n) { smp_r = w; break; }
+        for (i = 0; i < n; i++) {
+            uint32_t a = smp[(smp_r + i) & (SMP_N - 1)];
+            if (!i) { uint32_t h = prof_slot(a); prof_smp[h]++; prof_total++; if (slow) prof_slow[h][0]++; }
+            for (j = 0; j < i && seen[j] != a; j++) {}
+            seen[i] = a;
+            if (j == i) { uint32_t h = prof_slot(a); prof_incl[h]++; prof_fr[h]++; if (slow) prof_slow[h][1]++; }
+        }
+        smp_r += n;
+    }
+    if (!us) return;
+    prof_slow_n += (uint32_t)slow;
+    if (rt_race_frame() > 30) {
+        const double ms = us / 1000.0;
+        prof_cn++; prof_cw += ms; prof_cww += ms * ms;
+        for (k = 0; k < PROF_N; k++) {
+            if (prof_fr[k]) { prof_cov[k][0] += prof_fr[k]; prof_cov[k][1] += prof_fr[k] * ms; }
+            if (prof_call[k] != prof_slow[k][3]) prof_cov[k][2] += (prof_call[k] - prof_slow[k][3]) * ms;
+        }
+    }
+    memset(prof_fr, 0, sizeof prof_fr);
+    for (k = 0; k < PROF_N; k++)
+        if (prof_call[k] != prof_slow[k][3]) {
+            if (slow) prof_slow[k][2] += prof_call[k] - prof_slow[k][3];
+            prof_slow[k][3] = prof_call[k];
+        }
+}
 void rt_prof_dump(void) {
-    uint32_t i, k, w = smp_w, total = 0, top[24];
+    uint32_t i, k, total = 0, top[24];
     if (g_timers) {
         char buf[1400]; int n = 0;
         for (i = 0; i < g_ntim && n < 1200; i++) {
@@ -299,18 +377,8 @@ void rt_prof_dump(void) {
         rt_log("time: (ms/calls since last; frames with 0..5+ calls)%s", buf);
     }
     if (!g_prof) { rt_log("prof: %u guest calls", g_calls_total); g_calls_total = 0; return; }
-    while (smp_r != w) {
-        uint32_t n = smp[smp_r++ & (SMP_N - 1)], i, j, seen[48];
-        if (n > 48 || (uint32_t)(w - smp_r) < n) { smp_r = w; break; }
-        for (i = 0; i < n; i++) {
-            uint32_t a = smp[(smp_r + i) & (SMP_N - 1)];
-            if (!i) { prof_smp[prof_slot(a)]++; total++; }
-            for (j = 0; j < i && seen[j] != a; j++) {}
-            seen[i] = a;
-            if (j == i) prof_incl[prof_slot(a)]++;
-        }
-        smp_r += n;
-    }
+    prof_take(0);
+    total = prof_total; prof_total = 0;
     for (k = 0; k < 24; k++) {
         uint32_t best = PROF_N;
         for (i = 0; i < PROF_N; i++)
@@ -350,9 +418,63 @@ void rt_prof_dump(void) {
         }
         rt_log("prof incl:%s", buf);
     }
+    if (rt_race_frame())
+        for (i = 0; i < PROF_N; i++) { prof_tot[i][0] += prof_smp[i]; prof_tot[i][1] += prof_incl[i]; prof_tot[i][2] += prof_call[i]; }
     memset(prof_incl, 0, sizeof prof_incl);
     memset(prof_smp, 0, sizeof prof_smp);
     memset(prof_call, 0, sizeof prof_call);
+    for (i = 0; i < PROF_N; i++) prof_slow[i][3] = 0;
+}
+
+/* PS3, USER/pcs: where the game thread is at each pacing point of the race (2,000 a second, a normal build): the
+ * routine just entered and the host return addresses above it. A long stretch without a call shows at the call after
+ * it. Saved as USER/prof.csv: 32-bit words, PCS_W a sample (tools/ps3/pcs.py). */
+int rt_pcs_on;
+#define PCS_W 8u
+#define PCS_N 160000u
+static uint32_t *pcs_buf, pcs_n;
+#if defined(__PPU__)
+static __attribute__((noinline)) void pcs_take(uint32_t addr) {
+    uint32_t *o, k;
+    const uint64_t *f = (const uint64_t *)__builtin_frame_address(0);
+    if (!pcs_buf) pcs_buf = (uint32_t *)malloc(PCS_N * PCS_W * 4u);
+    if (!pcs_buf || pcs_n == PCS_N) return;
+    o = pcs_buf + PCS_W * pcs_n++;
+    o[0] = addr;
+    for (k = 1; k < PCS_W; k++) o[k] = 0;
+    for (k = 0; k < PCS_W && f; k++) {                  /* the back chain; a frame's return address is in its caller's */
+        f = (const uint64_t *)(uintptr_t)f[0];
+        if (!f) break;
+        if (k) o[k] = (uint32_t)f[2];
+    }
+}
+#endif
+static int pcs_save(const char *path) {
+    FILE *f = pcs_n ? fopen(path, "wb") : NULL;
+    if (!f) return 0;
+    fwrite(pcs_buf, PCS_W * 4u, pcs_n, f);
+    fclose(f);
+    rt_log("pcs: %u samples saved", pcs_n);
+    pcs_n = 0;
+    return 1;
+}
+
+/* every function sampled or called in the measured race, to USER/prof.csv (with the frame records) */
+static void prof_write(void) {
+    char path[1200];
+    FILE *f;
+    uint32_t i;
+    snprintf(path, sizeof path, "%s/prof.csv", g_user_root[0] ? g_user_root : g_host_root);
+    if (pcs_save(path) || !g_prof) return;
+    if (!(f = fopen(path, "w"))) return;
+    fprintf(f, "# race frames %u slow frames %u\nfunction,self,incl,calls,slow_self,slow_incl,slow_calls,cov_samples,cov_calls\n", rt_race_frame(), prof_slow_n);
+    if (!prof_cn) prof_cn = 1;
+    fprintf(f, "# frame ms mean %.3f variance %.3f\n", prof_cw / prof_cn, prof_cww / prof_cn - prof_cw / prof_cn * (prof_cw / prof_cn));
+    for (i = 0; i < PROF_N; i++)
+        if (prof_key[i] && (prof_tot[i][1] || prof_tot[i][2])) 
+            fprintf(f, "%x,%u,%u,%u,%u,%u,%u,%.4f,%.4f\n", prof_key[i], prof_tot[i][0], prof_tot[i][1], prof_tot[i][2], prof_slow[i][0], prof_slow[i][1], prof_slow[i][2],
+                    prof_cov[i][1] / prof_cn - prof_cov[i][0] / prof_cn * (prof_cw / prof_cn), prof_cov[i][2] / prof_cn);
+    fclose(f);
 }
 
 /* Frame statistics. Three times per frame are kept apart, because they overlap and cannot be added up:
@@ -502,6 +624,10 @@ void rt_frame_dump(const char *why) {
     FILE *f;
     uint32_t i, n = fr_next < FR_N ? fr_next : FR_N, first = fr_next - n;
     if (!fr_ring || !fr_next) return;
+#ifdef NFS5_PGO_GEN
+    { void ps3_pgo_dump(void); ps3_pgo_dump(); }     /* pgo_ps3.c; before frames.csv, whose arrival ends the run */
+#endif
+    prof_write();
     flip_collect();
     snprintf(path, sizeof path, "%s/frames.csv", g_user_root[0] ? g_user_root : g_host_root);
     if (!(f = fopen(path, "w"))) { rt_log("frames: cannot write %s", path); return; }
@@ -528,7 +654,8 @@ void rt_frame_stat(uint64_t work_us, uint32_t vblanks) {
     fs_add(&fs_work, work_us); fs_n++;
     if (work_us > 16683u) fs_over++;
     if (vblanks) fs_vb[vblanks > 3 ? 3 : vblanks - 1]++;
-    if (g_timers) prof_frame_end();
+    if (g_timers) prof_frame_end((uint32_t)work_us);
+    if (g_prof) prof_take(work_us);
     if (rt_nat_ab[0]) {
         ab_sum[rt_nat_ab_old] += work_us; ab_n[rt_nat_ab_old]++;
         if (fs_n % 30u == 0) rt_nat_ab_old ^= 1;
@@ -594,6 +721,20 @@ void rt_frame_record(uint64_t present_us, uint64_t wait_us, uint64_t gpu_us, uin
 
 void x86_trace_enter(Cpu *c, uint32_t addr) { X86_ENTER(addr); }
 
+#if defined(__PPU__) && !defined(X86_PROF_BUILD)
+/* PS3: the slow path of a function entry (x86_trace.h), taken when the pacing thread has set the flag */
+void x86_enter_paced(Cpu *c, uint32_t addr) {
+    x86_enter_all = 0;
+    x86_trace_ring[++x86_trace_pos & (X86_TRACE_N - 1u)] = addr;
+    if (rt_pcs_on && rt_race_frame() && c == rt_running_cpu()) pcs_take(addr);
+    rt_preempt_point(c);
+}
+void rt_pacer(void *arg) {
+    (void)arg;
+    for (;;) { plat_sleep_real_us(500); x86_enter_all = 1; }
+}
+#endif
+
 void x86_enter_slow(Cpu *c, uint32_t addr) {
     int i;
     if (g_nwatch < 0) watch_init();
@@ -622,9 +763,16 @@ static const char g_cfg_default[] =
     "# Delete this file to get the defaults back.\n"
     "\n"
 #if defined(__PPU__)
-    "# Edge smoothing (multisample anti-aliasing): 0 = off, 2 or 4 samples. Measured in races at about\n"
-    "# the frame rate of 0, so either can be used; it starts off.\n"
+    "# Edge smoothing (multisample anti-aliasing): 0 = off, 2 or 4 samples. 2 costs next to no\n"
+    "# frame rate in races, 4 costs 2 to 3 frames a second in the outside views; it starts off.\n"
     "antialias = 0\n"
+    "\n"
+    "# fliplate = 1 keeps races closest to 60 frames a second. 0 shows each picture up to 1/60 s sooner\n"
+    "# after a button press, with more late frames in the heaviest parts.\n"
+    "fliplate = 1\n"
+    "\n"
+    "# parsound = 1 mixes the sound beside the game, for a better frame rate; 0 mixes it in between.\n"
+    "parsound = 1\n"
 #elif defined(__vita__)
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 4 samples (costs about 0.5 ms of GPU time).\n"
     "antialias = 4\n"
@@ -1183,6 +1331,7 @@ void rt_start(const X86Module *m, const char *host_root) {
     }
     load_image(m);
     rt_patch_options();
+    dinput_hook_fields();
     galloc_init((m->base + m->size + 0xFFFFu) & ~0xFFFFu, g_arena_size);
     c = rt_cpu_new(1024 * 1024);
     rt_main_thread(c);

@@ -1,6 +1,6 @@
 # Features
 
-What the port does on each platform, as of v1.0.1. The game program is Verok's patch v1.0.6, so
+What the port does on each platform, as of v1.0.2. The game program is Verok's patch v1.0.6, so
 everything the patch brings to the game (widescreen, its fixes) is Verok's work and comes with it.
 
 ## Picture
@@ -75,7 +75,7 @@ everything the patch brings to the game (widescreen, its fixes) is Verok's work 
 
 | Windows | PS3 | PS Vita |
 |---|---|---|
-| full speed | about 25-35 fps | about 20 fps |
+| full speed | about 56-59 fps, depending on the camera view | about 20 fps |
 
 ## Not in this version
 

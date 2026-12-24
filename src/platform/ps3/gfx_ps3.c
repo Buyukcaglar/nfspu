@@ -79,6 +79,10 @@ static uint8_t *ring;
 static u32 ring_off, ring_pos, ring_base;   /* the ring is two halves, one per frame in flight */
 static u32 fence[2];                    /* label 254 value that marks the end of each half's frame */
 static u32 cur_fb;
+/* port.txt fliplate=1 (the default): the RSX waits for a flip only before it copies the next frame into the other display
+ * buffer, not before it draws it (into the render target, which is never on screen). Otherwise it stands
+ * still up to a refresh after every frame, and a run of frames a little too long delays the game as well. */
+static int flip_late = 1;
 static u32 label_val = 1;
 static int pending;                     /* commands queued since the RSX was last known idle */
 
@@ -113,11 +117,18 @@ static void self_test(void);
 /* frame statistics: the flip handler records how many vblanks each flipped frame stayed on screen */
 static volatile u32 flip_vb_last, flip_vb_shown;
 static uint64_t present_end_us;
+/* the delay from the start of the game's work on a frame to the frame on screen: starts by frame, flips counted */
+static volatile uint64_t lag_start[8], lag_sum;
+static volatile u32 lag_flips, lag_n, lag_max;
 static void on_flip(const u32 head) {
     u32 vb = (u32)gcmGetVBlankCount();
     (void)head;
     if (flip_vb_last) flip_vb_shown = vb - flip_vb_last;
     flip_vb_last = vb;
+    {
+        uint64_t t = lag_start[lag_flips++ & 7u], now = plat_ticks_us();
+        if (t && now - t < 1000000u) { u32 d = (u32)(now - t); lag_sum += d; lag_n++; if (d > lag_max) lag_max = d; }
+    }
     rt_flip_event(vb, plat_ticks_us());     /* every flip, queued: the display's real cadence (core.c) */
 }
 
@@ -288,6 +299,7 @@ static s32 __attribute__((noinline)) cb_call_orig(gcmContextData *context, u32 c
         : "r31", "r0", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "lr", "ctr", "cr0", "cr1", "cr5", "cr6", "cr7", "xer", "memory");
     return (s32)result;
 }
+static void hold_release(void);
 static s32 cb_wrap(gcmContextData *context, u32 count) {
     if (thrash_vjob) {
         uint64_t t = tb_now();
@@ -295,6 +307,7 @@ static s32 cb_wrap(gcmContextData *context, u32 count) {
         cb_sync_us += tb_now() - t;
     }
     cb_syncs++;
+    hold_release();
     return cb_call_orig(context, count);
 }
 static void cb_install(void) {
@@ -304,11 +317,18 @@ static void cb_install(void) {
     ctx->callback = (gcmContextCallback)(void *)cb_opd;
 }
 
+/* USER/gpuhold (measurement only): the RSX starts a frame when all its commands are in, so the time from
+ * its first command to its last draw is the drawing alone, without waits for the PPU. Costs frame rate. */
+int gfx_gpu_hold;
+static uint32_t frames;
+static void hold_release(void) { if (gfx_gpu_hold) { __sync_synchronize(); *(vu32 *)gcmGetLabelAddress(253) = frames; } }
+
 static void wait_label(void) {
     if (thrash_vjob) thrash_vertex_sync();   /* the SPUs' vertices written before the RSX reads */
     rsxSetWriteBackendLabel(ctx, 255, label_val);
     note_label(label_val);
     rsxFlushBuffer(ctx);
+    hold_release();
     g_wait_for = label_val; g_wait_what = "copy label (255)";
     {
         uint64_t t0 = sysGetSystemTime();
@@ -413,6 +433,7 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     disp_w = res.width;
     disp_h = res.height;
     pitch = disp_w * 4;
+    flip_late = rt_cfg_int("fliplate", 1);
     for (i = 0; i < 2; i++) {
         void *b = rsx_need(64, disp_h * pitch, "PS3: a display buffer");
         memset(b, 0, disp_h * pitch);
@@ -744,7 +765,7 @@ void gfx_vertex_touch(GfxVertex *v, uint32_t n) {
 static uint32_t ups;
 
 void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
-    uint64_t p0 = tb_now();
+    uint64_t p0 = tb_now(), lap = p0;
     static const float OPS[5][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {2, 0, 0, 0}, {4, 0, 0, 0}};   /* gfx_fp.cg */
     u32 bytes = n * (u32)sizeof(GfxVertex), off;
     int id = s->tex > 0 && s->tex < MAX_TEX && tex[s->tex].mem ? s->tex : 0;
@@ -800,12 +821,14 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     ring_pos = (ring_pos + bytes + 31u) & ~31u;   /* whole vertices from the ring's start (the draw's first index) */
     copy_us += tb_now() - p0;
     verts += n;
+    HOT_LAP(HS_G_ROOM, lap);
 
     if (!cur.valid) {
         rsxLoadVertexProgram(ctx, vp, vp_ucode);
         rsxLoadFragmentProgramLocation(ctx, fp, fp_off, GCM_LOCATION_RSX);
     }
     set_const(c_scale, cur.scale, 2.0f / (float)tw, 2.0f / (float)th, rhw_k, 0);
+    HOT_LAP(HS_G_SCALE, lap);
     if (!cur.valid || cur.blend != s->blend) rsxSetBlendEnable(ctx, s->blend ? GCM_TRUE : GCM_FALSE);
     if (!cur.valid || cur.bfn != s->blend_fn) {
         static const u16 SRC[5] = {GCM_SRC_ALPHA, GCM_SRC_ALPHA, GCM_ZERO, GCM_DST_COLOR, GCM_DST_COLOR};
@@ -834,7 +857,9 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
             cur.light = light;
         }
     }
+    HOT_LAP(HS_G_STATE, lap);
     bind_texture(s, id);
+    HOT_LAP(HS_G_TEX, lap);
     set_const(c_op, cur.op, op[0], op[1], op[2], op[3]);
     set_const(c_flags, cur.flags, s->specular ? 1.0f : 0.0f, s->fog ? 1.0f : 0.0f, 0, 0);
     set_const(c_fogcol, cur.fog, ((s->fog_color >> 16) & 255) / 255.0f, ((s->fog_color >> 8) & 255) / 255.0f, (s->fog_color & 255) / 255.0f, 1);
@@ -853,11 +878,14 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
         rsxBindVertexArrayAttrib(ctx, (u8)a_uv, 0, ring_off + 24, sizeof(GfxVertex), 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
         cur.attr_off = ring_off;
     }
+    HOT_LAP(HS_G_CONST, lap);
     rsxInvalidateVertexCache(ctx);
     rsxDrawVertexArray(ctx, prim == GFX_TRIS ? GCM_TYPE_TRIANGLES : prim == GFX_LINES ? GCM_TYPE_LINES : GCM_TYPE_POINTS,
                        (off - ring_off) / (u32)sizeof(GfxVertex), n);
     pending = 1;
     draws++;
+    HOT_LAP(HS_G_DRAW, lap);
+    (void)lap;
     { uint64_t d = tb_now() - p0; draw_us += d; draw_tb_total += d; }
 }
 
@@ -996,20 +1024,23 @@ void gfx_present(int vsync) {
      * frame's ring half as read. The PPU goes on with the next frame in the other half, once the
      * RSX has finished the frame before this one. */
     ts_stamp(ts_index(frames, 1));      /* the frame's draws are done */
+    if (flip_late && frames) gcmSetWaitFlip(ctx);       /* the frame before is on screen, so this buffer is not */
     if (small) present_scaled(cur_fb);
     else if (aa_on) scale_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, aa_off, aa_pitch, aa_sx, aa_sy, color_off[cur_fb], pitch, 1, 1, disp_w, 0, disp_h);
     else copy_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, color_off[cur_fb], rt_off, 0, disp_h);
     gcmSetFlip(ctx, cur_fb);
-    gcmSetWaitFlip(ctx);
+    if (!flip_late) gcmSetWaitFlip(ctx);
     ts_stamp(ts_index(frames, 2));      /* the frame is on screen */
     set_surface();
     scissor(sx0, sy0, sx1, sy1);
     fence[half] = label_val++;
     rsxSetWriteBackendLabel(ctx, 254, fence[half]);
     note_label(fence[half] | 0x80000000u);
+    if (gfx_gpu_hold) rsxSetWaitLabel(ctx, 253, frames + 1u);
     ts_stamp(ts_index(frames + 1u, 0)); /* the next frame's first command */
     ts_handover[frames % TS_RING] = sysGetSystemTime() * 1000ull;
     rsxFlushBuffer(ctx);
+    hold_release();
     half ^= 1;
     if (fence[half]) { uint64_t w0 = plat_ticks_us(); wait_fence(fence[half]); w_us = plat_ticks_us() - w0; }
     if (frames >= 2) {                  /* the frame before this one has passed its fence: its stamps are in */
@@ -1042,6 +1073,17 @@ void gfx_present(int vsync) {
         rt_log("gfx: RSX a frame: scene %.2f ms (first command to last draw, an upper bound of drawing), last draw to on screen %.2f ms; %u frames timed, %u unusable; %u draws waited for the vertex ring",
                ts_n ? ts_scene / 1e6 / ts_n : 0.0, ts_n ? ts_toflip / 1e6 / ts_n : 0.0, ts_n, ts_bad, ring_waits);
         ts_scene = ts_backlog = ts_toflip = 0; ts_n = ts_bad = 0; ring_waits = 0;
+        rt_log("gfx: start of a frame's work to on screen: %.1f ms, at most %.1f (%u frames)", lag_n ? lag_sum / 1000.0 / lag_n : 0.0, lag_max / 1000.0, (unsigned)lag_n);
+        lag_sum = 0; lag_n = lag_max = 0;
+#ifdef HOTSTAT
+        {   static const char *const N[HS_N] = {"xform", "pick", "blend", "light", "plane", "tris", "tricopy", "transform", "clip", "drawtris", "mat", "flush", "g room", "g scale", "g state", "g texture", "g const", "g draw"};
+            int k;
+            for (k = 0; k < HS_N; k++) if (x86_hs[k][1])
+                rt_log("hot: %-9s %6.3f ms a frame, %5u calls, %6u units a frame, %5u cycles a unit", N[k], (double)x86_hs[k][0] / (double)(sysGetTimebaseFrequency() / 1000u) / 100.0,
+                       (unsigned)(x86_hs[k][1] / 100u), (unsigned)(x86_hs[k][2] / 100u), (unsigned)(x86_hs[k][0] * 40u / (x86_hs[k][2] ? x86_hs[k][2] : 1u)));
+            memset(x86_hs, 0, sizeof x86_hs);
+        }
+#endif
         sched_stats();
         ps3_vjob_stats();
         if (thrash_vjob) rt_log("gfx: %u command-buffer callbacks, %u us waiting for the SPUs there", (unsigned)cb_syncs, (unsigned)(cb_sync_us / (sysGetTimebaseFrequency() / 1000000u)));
@@ -1056,6 +1098,7 @@ void gfx_present(int vsync) {
         rt_frame_record(plat_ticks_us() - p_start, w_us, gpu_us, 1, d);
     }
     present_end_us = plat_ticks_us();  /* the log lines above are not frame work */
+    lag_start[frames & 7u] = present_end_us;    /* the frame that begins now */
     burn_last = gfx_smt_burn && (frames / 30u) & 1u;
     if (burn_last) burn_go = 1;
 }

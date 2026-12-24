@@ -347,6 +347,15 @@ static void maybe_shot(void) {
     if (frame % 300 == 0) {
         rt_log("gfx: %u frames presented", frame);
     }
+#ifdef X86_MEMSTAT
+    {   /* counting starts 60 s after the start, in the race (check the screenshot): from there on the clock is frame-locked */
+        void x86_ms_frames(unsigned);
+        extern int x86_ms_on;
+        static unsigned n;
+        if (!x86_ms_on && SDL_GetTicks() > 60000u) { x86_ms_on = 1; rt_fixclock = 1; rt_log("memstat: counting from frame %u", frame); }
+        else if (x86_ms_on && ++n % 200 == 0) x86_ms_frames(200);
+    }
+#endif
     static uint32_t t0, done;           /* entries ending in s are seconds after the first frame */
     uint32_t now = SDL_GetTicks(), i = 0;
     if (frame == 1) t0 = now;
@@ -434,8 +443,19 @@ static void present(int vsync) {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glBlitFramebuffer(0, 0, (GLint)G.W, (GLint)G.H, dx, dy, dx + dw, dy + dh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-    SDL_GL_SetSwapInterval(vsync ? 1 : 0);
-    SDL_GL_SwapWindow(G.win);
+    {   /* NFS5_FAKE_HZ=n (debug aid): no swap; presents paced as a display of n Hz would (remote desktop shows 32) */
+        static int hz = -1; static uint64_t next;
+        if (hz < 0) { const char *e = getenv("NFS5_FAKE_HZ"); hz = e ? atoi(e) : 0; }
+        if (x86_det) glFinish();        /* deterministic mode: nobody watches, and a remote desktop would hold it to 32 a second */
+        else if (hz > 0) {
+            uint64_t now, per = 1000000u / (uint32_t)hz;
+            glFinish();
+            now = plat_ticks_us();
+            if (next < now) next = now + per - (now - next) % per;
+            while ((now = plat_ticks_us()) < next) { if (next - now > 2000u) SDL_Delay(1); }
+            next += per;
+        } else { SDL_GL_SetSwapInterval(vsync ? 1 : 0); SDL_GL_SwapWindow(G.win); }
+    }
     glEnable(GL_SCISSOR_TEST);
     bind_target();
 }
@@ -682,6 +702,19 @@ void gfx_present(int vsync) {
     if (slow && present_end_us && p_start >= slow_from && p_start - present_end_us < (uint64_t)slow * 1000) {
         plat_sleep_ms((uint32_t)(((uint64_t)slow * 1000 - (p_start - present_end_us)) / 1000));
         p_start = plat_ticks_us();
+    }
+    {   /* NFS5_PACELOG=file (debug aid): one line a present in the race's display mode: time (us), vsync, timer
+         * callbacks so far, how late the game's tick timer (0x564eb0) is in ms, whether a dialog is open, and
+         * a rival's position */
+        static FILE *pl; static int on = -1;
+        if (on < 0) { const char *e = getenv("NFS5_PACELOG"); on = e && (pl = fopen(e, "w")) != NULL; }
+        if (on && rt_race_display) {
+            uint32_t d = LD32(0x60c9c4u);
+            float p[2] = {0, 0};
+            autopilot_car_pos(1, p);
+            fprintf(pl, "%llu,%d,%u,%d,%d,%.3f,%.3f\n", (unsigned long long)p_start, vsync, rt_timer_calls,
+                    (int)(rt_guest_ms() - LD32(0x6a5c04u)), d && LD32(d) != LD32(d + 4), p[0], p[1]), fflush(pl);
+        }
     }
     if (present_end_us) rt_frame_stat(p_start - present_end_us, 0);
     rt_det_frame();

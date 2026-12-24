@@ -18,7 +18,7 @@ target preserving it. Recursion: the sets start full and shrink until nothing ch
 greatest fixed point: a proof may assume what it proves for deeper calls).
 
 Assumed, not proven: memory writes through other registers never hit a saved-register slot (code
-from a C compiler does not do that). The PC check build (X86_CHECK_PRESERVE) traps if a function
+from a C compiler does not do that with a register it saves; for EAX, ECX and EDX see "escapes"). The PC check build (X86_CHECK_PRESERVE) traps if a function
 returns with a preserved register changed.
 """
 from analysis import JCC
@@ -86,8 +86,9 @@ def _mem_write_op(ins):
     return ops[0]
 
 
-def _tag_eq(a, b):
-    return a == b
+def _s32(v):
+    v &= 0xFFFFFFFF
+    return v - (1 << 32) if v & 0x80000000 else v
 
 
 class State:
@@ -100,10 +101,27 @@ class State:
         return (self.off, self.tags, tuple(sorted(self.slots.items())))
 
 
-def _merge(a, b):
+def _slot_merge(x, y):
+    if x == y:
+        return x
+    if x and y and x[0] == y[0] == "P" and x[1] == y[1]:
+        return ("P", x[1], x[2] | y[2])
+    return None
+
+
+def _merge(a, b, lost=None):
     off = a.off if a.off == b.off else None
     tags = tuple(x if x == y else None for x, y in zip(a.tags, b.tags))
-    slots = {k: v for k, v in a.slots.items() if b.slots.get(k) == v} if off is not None else {}
+    slots = {}
+    for k in set(a.slots) | set(b.slots):
+        x, y = a.slots.get(k), b.slots.get(k)
+        v = _slot_merge(x, y) if off is not None else None
+        if v is not None:
+            slots[k] = v
+        elif lost is not None:               # a save that only some paths made: count it as read
+            for z in (x, y):
+                if z and z[0] == "P":
+                    lost |= z[2]
     return State(off, tags, slots)
 
 
@@ -187,6 +205,8 @@ def analyse(lf):
     for e in pops:
         if pops[e] == "none":
             pops[e] = None
+    balanced = {}                            # the stack is back at the entry offset at every exit
+    saves = {}                               # entry -> {register: (push addresses, pop addresses)}
 
     def one(e):
         fl = flows[e]
@@ -197,9 +217,24 @@ def analyse(lf):
         result = RALL & ~(1 << ESP_I)
         seen_exit = False
         steps = 0
+        bal = True
+        used = set()                         # saves (push addresses) something may read as data
+        # "push ecx" is also how Visual C++ makes a 4-byte local: when the function takes the address of
+        # anything on its stack, a pushed scratch register is a variable that a callee may change
+        escapes = any((i.mn == "lea" and i.ops[1][2] in ("esp", "ebp") and i.ops[0][1] not in ("esp", "ebp")) or
+                      (i.mn == "mov" and i.ops[1][0] == "r" and i.ops[1][1] == "esp" and i.ops[0] != ("r", "ebp")) or
+                      (i.mn == "push" and i.ops[0][0] == "r" and i.ops[0][1] == "esp") for i, _, _, _, _ in fl)
+        pushes, popped = {}, {}              # save -> register; restoring pop -> (register, its saves)
+
+        def drop(slots, below):
+            for k in [k for k in slots if below is None or k < below]:
+                v = slots.pop(k)
+                if v and v[0] == "P":
+                    used.update(v[2])
         while work:
             steps += 1
             if steps > 200000:
+                balanced[e], saves[e] = False, {}
                 return 0
             a = work.pop()
             if a not in by:
@@ -211,12 +246,13 @@ def analyse(lf):
             ops = ins.ops
 
             def exit_check(tgt_pres):
-                nonlocal result, seen_exit
+                nonlocal result, seen_exit, bal
                 seen_exit = True
                 if e in DEBUG:
                     print("exit", hex(a), mn, "off", off, "tags", tags, "target pres", hex(tgt_pres))
                 if off != 0:
                     result = 0
+                    bal = False
                     return
                 m = 0
                 for i in range(8):
@@ -236,6 +272,15 @@ def analyse(lf):
                 continue
             for t in xt:                     # a conditional or table jump into another function
                 exit_check(pres.get(t, 0))
+            # ---- memory operands on the stack: a save they touch is data ----
+            for op in ops:
+                if op[0] == "m" and off is not None and op[3] is None and mn != "lea":
+                    ad = off + _s32(op[5]) if op[2] == "esp" else (
+                        tags[EBP_I][1] + _s32(op[5]) if op[2] == "ebp" and tags[EBP_I] and tags[EBP_I][0] == "S" else None)
+                    if ad is not None:
+                        for k, v in slots.items():
+                            if v and v[0] == "P" and k < ad + (op[6] or 4) and ad < k + 4:
+                                used.update(v[2])
             # ---- memory writes through the stack ----
             mo = _mem_write_op(ins)
             if mo is not None:
@@ -247,7 +292,7 @@ def analyse(lf):
                     addr = tags[EBP_I][1] + disp
                 if base in ("esp", "ebp") or index in ("esp", "ebp"):
                     if addr is None or index is not None:
-                        slots = {}
+                        drop(slots, None)
                     else:
                         for k in list(slots):
                             if k < addr + (size or 4) and addr < k + 4:
@@ -261,9 +306,20 @@ def analyse(lf):
                     v = None
                     if full0:
                         v = tags[r0] if r0 != ESP_I else (("S", off + 4) if off is not None else None)
+                        if v == ("E", r0) and (_KEEP >> r0) & 1:
+                            v = ("P", r0, frozenset([a]))
+                            pushes[a] = r0
+                        elif escapes and v and v[0] == "E" and not (_KEEP >> v[1]) & 1:
+                            v = None
                     slots[off] = v
             elif mn == "pop":
                 v = slots.pop(off, None) if off is not None else None
+                if v and v[0] == "P":
+                    if full0 and r0 == v[1]:
+                        popped[a] = (r0, popped.get(a, (r0, frozenset()))[1] | v[2])
+                    else:
+                        used.update(v[2])
+                    v = ("E", v[1])
                 if off is not None:
                     off += 4
                 if full0:
@@ -275,8 +331,7 @@ def analyse(lf):
                     tags[r0] = None
             elif kind == "call":
                 if off is not None:
-                    for k in [k for k in slots if k < off]:
-                        del slots[k]
+                    drop(slots, off)
                 p = pres.get(target, 0)
                 for i in range(8):
                     if i != ESP_I and not (p >> i) & 1:
@@ -284,8 +339,7 @@ def analyse(lf):
                 n = pops.get(target)
                 if off is not None and n is not None:
                     off += n
-                    for k in [k for k in slots if k < off]:
-                        del slots[k]
+                    drop(slots, off)
                 else:
                     off = None
             elif kind == "icall" or mn == "call":
@@ -297,10 +351,13 @@ def analyse(lf):
                 # imports: as measured over their sites; calls through pointers into game code (Watcom:
                 # the callee pops its stack arguments): the bytes pushed right before this call
                 n = ipops.get(imp) if imp is not None else SITE_PUSHES.get(a)
+                if imp is None and n and ins.next in by:     # the caller takes the arguments off itself
+                    nx = by[ins.next][0]
+                    if nx.mn == "add" and nx.ops[0][0] == "r" and nx.ops[0][1] == "esp" and nx.ops[1][0] == "i" and nx.ops[1][1] == n:
+                        n = 0
                 if off is not None and n is not None:
                     off += n
-                    for k in [k for k in slots if k < off]:
-                        del slots[k]
+                    drop(slots, off)
                 else:
                     off = None
             elif mn in ("sub", "add") and full0 and r0 == ESP_I and ops[1][0] == "i":
@@ -308,8 +365,7 @@ def analyse(lf):
                     v = ops[1][1] & 0xFFFFFFFF
                     v = v - (1 << 32) if v & 0x80000000 else v
                     off = off - v if mn == "sub" else off + v
-                    for k in [k for k in slots if k < off]:
-                        del slots[k]
+                    drop(slots, off)
             elif mn == "lea" and full0 and r0 == ESP_I:
                 _, seg, base, index, scale, disp, _ = ops[1]
                 d = disp - (1 << 32) if disp & 0x80000000 else disp
@@ -320,10 +376,9 @@ def analyse(lf):
                 else:
                     off = None
                 if off is not None:
-                    for k in [k for k in slots if k < off]:
-                        del slots[k]
+                    drop(slots, off)
                 else:
-                    slots = {}
+                    drop(slots, None)
             elif mn == "lea" and full0:
                 _, seg, base, index, scale, disp, _ = ops[1]
                 d = disp - (1 << 32) if disp & 0x80000000 else disp
@@ -339,10 +394,10 @@ def analyse(lf):
                     t = ("S", off) if src == ESP_I and off is not None else tags[src]
                     if t and t[0] == "S":
                         off = t[1]
-                        for k in [k for k in slots if k < off]:
-                            del slots[k]
+                        drop(slots, off)
                     else:
-                        off, slots = None, {}
+                        drop(slots, None)
+                        off = None
                 else:
                     tags[r0] = ("S", off) if src == ESP_I else tags[src]
                     if src == ESP_I and off is None:
@@ -351,12 +406,17 @@ def analyse(lf):
                 t = tags[EBP_I]
                 if t and t[0] == "S":
                     off = t[1]
-                    for k in [k for k in slots if k < off]:
-                        del slots[k]
-                    tags[EBP_I] = slots.pop(off, None)
+                    drop(slots, off)
+                    v = slots.pop(off, None)
+                    if v and v[0] == "P":
+                        if v[1] != EBP_I:
+                            used.update(v[2])
+                        v = ("E", v[1])
+                    tags[EBP_I] = v
                     off += 4
                 else:
-                    off, slots = None, {}
+                    drop(slots, None)
+                    off = None
                     tags[EBP_I] = None
             elif mn in ("pushal", "pushfd"):
                 if off is not None:
@@ -377,7 +437,8 @@ def analyse(lf):
             else:
                 w = reg_writes(ins)
                 if (w >> ESP_I) & 1:
-                    off, slots = None, {}
+                    drop(slots, None)
+                    off = None
                 for i in range(8):
                     if i != ESP_I and (w >> i) & 1:
                         tags[i] = None
@@ -386,19 +447,39 @@ def analyse(lf):
             new = State(off, tuple(tags), slots)
             for s_ in succ:
                 old = states.get(s_)
-                m = new if old is None else _merge(old, new)
+                m = new if old is None else _merge(old, new, used)
                 if old is None or m.key() != old.key():
                     states[s_] = m
                     work.append(s_)
+        balanced[e] = bal and seen_exit
+        sv = {}
+        if balanced[e]:
+            for p, r in pushes.items():
+                sv.setdefault(r, [set(), set()])[0].add(p)
+            for p, (r, src) in popped.items():
+                sv.setdefault(r, [set(), set()])[1].add(p)
+            for r in list(sv):               # every save of the register is only ever popped back into it
+                if sv[r][0] & used or not (result >> r) & 1:
+                    del sv[r]
+        saves[e] = sv
         return result if seen_exit else RALL & ~(1 << ESP_I)
 
-    for it in range(30):
-        changed = 0
-        for e in flows:
-            r = one(e) & pres[e]
-            if r != pres[e]:
-                pres[e] = r
-                changed += 1
-        if not changed:
-            break
-    return pres, pops
+    # a function's result depends on its own code and its callees' results: after the first pass only
+    # the callers of a function whose result shrank are examined again, until none shrinks
+    users = {}
+    for e, fl in flows.items():
+        for ins, _, kind, target, xt in fl:
+            for t in ([target] if kind in ("call", "tail") else []) + xt:
+                users.setdefault(t, set()).add(e)
+    todo, waiting = list(flows), set(flows)
+    while todo:
+        e = todo.pop()
+        waiting.discard(e)
+        r = one(e) & pres[e]
+        if r != pres[e]:
+            pres[e] = r
+            for u in users.get(e, ()):
+                if u not in waiting:
+                    waiting.add(u)
+                    todo.append(u)
+    return pres, pops, balanced, saves

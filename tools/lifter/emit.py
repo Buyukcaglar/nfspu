@@ -9,7 +9,11 @@ from analysis import JCC, SUSPECT, TERMINATORS
 # that read and write guest memory in bulk. On the PS3 every guest float the lifted code touches goes
 # integer register -> memory -> float register, a load-hit-store stall on the Cell each time.
 # In this game so far only wrappers (the HUD's size).
-NATIVE = {0x424460, 0x425950, 0x425810, 0x466f30, 0x466eb0, 0x4672f0, 0x536a60, 0x412e70, 0x411c20, 0x59cc60, 0x59a5a0, 0x59ba70, 0x598940}
+NATIVE = {0x424460, 0x425950, 0x425810, 0x466f30, 0x466eb0, 0x4672f0, 0x536a60, 0x412e70, 0x411c20, 0x59cc60, 0x59a5a0, 0x59ba70, 0x598940,
+          0x5b0730, 0x53d920, 0x53c490, 0x53c530, 0x53c5d0, 0x53dab0, 0x5398b0,
+          0x53e2e0, 0x53ece0, 0x44a220, 0x44a580, 0x54c030,
+          0x488b50, 0x486090, 0x5731e0, 0x47f310, 0x47f400,
+          0x53a6c0, 0x532910}       # native_fast.c
 
 C_, P_, A_, Z_, S_, O_ = 1, 2, 4, 8, 16, 32
 ALL = 63
@@ -123,6 +127,7 @@ def flag_effect(ins):
 # ---- register effects (bit i = RN[i]) --------------------------------------------------------
 RALL = 0xFF
 R_ESP = 1 << 4
+R_ORDER = (1, 2, 0, 3, 5, 6, 7)                  # the order of register arguments after ESP: ECX (this), EDX, EAX, the saved ones
 # instructions whose only register reads and writes are their operands (and ESP); anything else
 # is looked up in _R_IMPLICIT, or counts as reading every register
 _R_PLAIN = {
@@ -198,6 +203,44 @@ def reg_effect(ins):
     if full and mn in ("xor", "sub") and len(ops) == 2 and ops[1][0] == "r" and ops[1][1] == ops[0][1]:
         return 1 << R32[ops[0][1]], 0        # xor r, r: zero, reads nothing
     return 0, uses
+
+
+# 0x543AE0: loop -> 32-bit indices?, where it goes on; copying loop -> coordinates?, its last instruction
+TRI_LOOPS = {0x543f1a: (0, 0x543e83), 0x54467c: (1, 0x54492a)}
+TRI_COPIES = {0x543c40: (0, 0x543c68), 0x543cd4: (0, 0x543cfc), 0x543d74: (1, 0x543dae)}
+# 0x449390: loop -> vertices a polygon, its last instruction
+PLANE_LOOPS = {0x4496a2: (3, 0x4496dd), 0x449704: (4, 0x44973f), 0x449821: (3, 0x44985c), 0x449875: (4, 0x4498b0)}
+# The drawing routines' loop over vertices (some 70 copies): x, y, z scaled, moved, times w. x86_xform_loop
+# (native_fast.c) does the whole loop at its head, or returns 0 to have it run as translated.
+XFORM = ("fld [esi]|fmul [ebp A]|fld [esi + 8]|fmul [ebp A8]|fld [esi + 4]|fmul [ebp A4]|fxch st(2)|fmul [esi + 0xc]|fxch st(1)|"
+         "fadd [ebp B8]|fxch st(2)|fmul [esi + 0xc]|fxch st(1)|fadd [ebp B]|fxch st(2)|fmul [esi + 0xc]|fxch st(1)|fadd [ebp B4]|"
+         "fxch st(1)|fadd [ebp G]|fxch st(2)|fstp [edi]|fstp [edi + 4]|fstp [edi + 8]|add esi, edx|add edi, edx|sub ecx, 1|jns HEAD").split("|")
+LOOP_HELPERS = os.environ.get("NFS5_LIFT_LOOPS", "1") != "0"
+
+
+def xform_loop(an, a):
+    """the loop at a: (offsets A, B and G from EBP, its last instruction, the one after) or None"""
+    at, ad = {}, a
+    for want in XFORM:
+        ins = an.ins.get(ad)
+        if ins is None:
+            return None
+        text = ins.text.replace("dword ptr ", "")
+        if want == "jns HEAD":
+            return (at["A"], at["B"], at["G"], ad, ad + ins.size) if text == f"jns {a:#x}" else None
+        m = re.fullmatch(r"(\w+) \[ebp (\w+)\]", want)
+        if m:
+            g = re.fullmatch(m.group(1) + r" \[ebp ([-+]) (0x[0-9a-f]+|\d+)\]", text)
+            if not g:
+                return None
+            off = int(g.group(2), 0) * (-1 if g.group(1) == "-" else 1)
+            k, d = m.group(2)[0], int(m.group(2)[1:] or 0)
+            if at.setdefault(k, off - d) != off - d:
+                return None
+        elif text != want:
+            return None
+        ad += ins.size
+    return None
 
 
 class Unsupported(Exception):
@@ -438,8 +481,34 @@ class Lifter:
         flows = {e: self.flow(e) for e in self.an.functions}
         self.indirect = self.indirect_targets(flows)
         # registers each function gives back unchanged: callers keep them across the call
-        self.pres, self.pops = preserve.analyse(self)
+        self.pres, self.pops, self.balanced, self.saves = preserve.analyse(self)
+        # save and restore pairs of a register the function gives back unchanged: every caller keeps
+        # its own copy (or the wrapper does), so neither the store nor the load is needed. If the
+        # restored value turns out to be used after all (a jump into another function), the pair stays.
+        self.elide = {e: {a for ps in sv.values() for s_ in ps for a in s_} for e, sv in self.saves.items()} if SAVE_ELISION else {}
+        rounds = 0
+        while True:
+            self.rentry = collections.defaultdict(int)
+            self.rneed = collections.defaultdict(int)
+            self.rneed_indirect = self.ruses_indirect = 0
+            rounds += self._reg_liveness(flows)
+            again = False
+            for e, sv in self.saves.items():
+                for r in list(sv):
+                    if any((self.rlive[e].get(a, 0) >> r) & 1 for a in sv[r][1]):
+                        self.elide.get(e, set()).difference_update(sv[r][0] | sv[r][1])
+                        del sv[r]
+                        again = True
+            if not again:
+                return rounds
+
+    def esp_known(self, e):
+        """the callers of e know its ESP after the return: entry + 4 + pops"""
+        return bool(self.balanced.get(e)) and self.pops.get(e) is not None
+
+    def _reg_liveness(self, flows):
         P = self.pres
+        none = set()
         base = _EAX | _EDX | _EBX | _EBP | _ESI | _EDI
         for e in self.indirect:
             self.rneed[e] |= base
@@ -463,7 +532,10 @@ class Lifter:
             rounds += 1
             fl = flows[e]
             live_in, live_out = {}, {}
-            need = self.rneed[e] | (self.rneed_indirect if e in self.indirect else 0)
+            need = (self.rneed[e] | (self.rneed_indirect if e in self.indirect else 0))
+            elide = self.elide.get(e, none)
+            # what returns must hold: not the registers given back unchanged, which callers keep
+            keep = need & ~P.get(e, 0)
             changed = True
             while changed:
                 changed = False
@@ -472,19 +544,23 @@ class Lifter:
                     for s_ in succ:
                         lo |= live_in.get(s_, 0)
                     for t in xt:
-                        lo |= self.rentry[t]
+                        lo |= self.rentry[t] | (keep & P.get(t, 0))
                     kills, uses = self.reffects[ins.addr]
                     imp = kind in ("icall", "itail") and self.import_of(ins.ops[0]) is not None
+                    if ins.addr in elide:
+                        kills, uses = (0 if ins.mn == "push" else kills), R_ESP
                     if kind == "ret":
-                        lo = need
+                        lo = keep
                     elif kind == "tail":
-                        lo, uses = 0, uses | self.rentry[target]
+                        lo, uses = 0, uses | self.rentry[target] | (keep & P.get(target, 0))
                     elif kind == "itail":
-                        lo, uses = 0, (need | uses) if imp else RALL
+                        lo, uses = 0, (need | uses) if imp else (need | uses | self.ruses_indirect | R_ESP)
                     elif kind == "call":
                         kills, uses = RALL & ~P.get(target, 0), uses | self.rentry[target]
                     elif kind == "icall":
-                        kills, uses = (0, uses) if imp else (RALL, RALL)
+                        # a function called through a pointer reads what any such function reads, and may
+                        # leave the others as they are in the Cpu: those live after it go out and come back
+                        kills, uses = (0, uses) if imp else (_EAX | _ECX | _EDX, uses | self.ruses_indirect | R_ESP)
                     li = uses | (lo & ~kills)
                     if live_out.get(ins.addr) != lo or live_in.get(ins.addr) != li:
                         live_out[ins.addr] = lo
@@ -512,6 +588,11 @@ class Lifter:
             el = live_in.get(e, 0)
             if el != self.rentry[e]:
                 self.rentry[e] = el
+                if e in self.indirect and el & ~self.ruses_indirect:
+                    self.ruses_indirect |= el
+                    for f in flows:
+                        if f not in queued:
+                            work.append(f); queued.add(f)
                 for cal in callers[e]:
                     if cal not in queued:
                         work.append(cal); queued.add(cal)
@@ -585,6 +666,19 @@ class Lifter:
             parts.append(f"0x{disp:x}u")
         return " + ".join(parts)
 
+    def ea_wide(self, op):
+        """the address for a memory operand: a register and a small offset add without wrapping at 32
+        bits (X86_EA in x86.h), which saves the 64-bit PPU clearing the upper half every time. A large
+        offset may be a table's address with a negative index in the register: that keeps wrapping."""
+        _, seg, base, index, scale, disp, _ = op
+        d = disp - (1 << 32) if disp & 0x80000000 else disp
+        if seg in ("fs", "gs") or not base or not -0x8000 <= d < 0x8000:
+            return self.ea(op)
+        b = RN[R32[base]]
+        if index:
+            b = f"(uint32_t)({b} + {RN[R32[index]]}{'' if scale == 1 else f' * {scale}u'})"
+        return f"X86_EA({b}, {d})" if d else b
+
     def prep(self, ins):
         """Return (decls, readers, writers) for each operand; memory addresses are evaluated once."""
         decls, rds, wrs = [], [], []
@@ -626,7 +720,7 @@ class Lifter:
                 wrs.append(None)
             else:
                 size = op[6]
-                decls.append(f"uint32_t m{k} = {self.ea(op)};")
+                decls.append(f"x86_ea m{k} = {self.ea_wide(op)};")
                 if size in (1, 2, 4, 8):
                     rds.append(f"LD{size * 8}(m{k})")
                     wrs.append(lambda v, k=k, size=size: f"ST{size * 8}(m{k}, {v});")
@@ -671,8 +765,26 @@ class Lifter:
         if target in self.cur_set:
             return f"goto L_{target:08x};"
         if target in self.entries:
-            return f"{{ X86_TICK(); X86_TAILM(0x{self.entry_live[target]:x}, 0x{self.rentry[target] | R_ESP:x}, {self.fname(target)}(c)); }}"
+            if target in NATIVE:
+                return f"{{ X86_TICK(); X86_CALLM(0x{self.entry_live[target]:x}, 0x{self.cur_need:x}, 0x{self.rentry[target] | R_ESP | self.cur_keep:x}, 0x{self.cur_keep | R_ESP:x}, {self.fname(target)}(c)); {self.leave_()} }}"
+            known = self.esp_known(target)
+            return (f"{{ X86_TICK(); X86_TAILR(0x{self.entry_live[target]:x}, 0x{self.cur_keep & self.pres.get(target, 0) & ~1:x}, "
+                    f"{4 + self.pops[target] if known else 0}, {int(known)}, {int(self.esp_known(self.cur_entry))}, {self.rcall(target)}); }}")
         return f'TRAP(0x{target:x}u, "jump to undecoded code");'
+
+    def rcall(self, t):
+        """the call of a translated function with the registers it reads as C arguments"""
+        return f"{self.fname(t)}_r(c, r_esp" + "".join(f", r_{RN[i].lower()}" for i in R_ORDER if (self.rentry[t] >> i) & 1) + ")"
+
+    def leave_(self):
+        """the return: what callers read back goes to the Cpu, except EAX (the C result) and an ESP they
+        know (X86_RETR); registers given back unchanged stay with the callers"""
+        m = self.cur_keep & ~1 & ~R_ESP | (0 if self.esp_known(self.cur_entry) else R_ESP)
+        el = 0
+        for r in self.saves.get(self.cur_entry, {}) if self.elide.get(self.cur_entry) else ():
+            el |= 1 << r
+        esp = 4 + self.pops[self.cur_entry] if self.esp_known(self.cur_entry) else 0
+        return f"X86_RETR(0x{self.cur_need:x}, 0x{m:x}, 0x{self.pres.get(self.cur_entry, 0) & ~el:x}, {esp});"
 
     def import_of(self, op):
         if op[0] == "m" and op[2] is None and op[3] is None and op[1] in (None, "ds") and op[5] in self.import_index:
@@ -691,6 +803,8 @@ class Lifter:
             return f"c->xs[{x}] = LD32({m});" if k == 0 else f"ST32({m}, c->xs[{x}]);"
         if mn == "xlatb":                            # the C runtime's dispatch of two-argument maths functions
             return "EAX = (EAX & 0xFFFFFF00u) | LD8(EBX + (uint8_t)EAX);"
+        if ins.addr in self.elide.get(getattr(self, "cur_entry", None), ()):
+            return "ESP -= 4u;" if mn == "push" else "ESP += 4u;"     # a save nothing reads (reg_liveness)
         decls, rd, wr = self.prep(ins)
         D = " ".join(decls)
         n = len(ops)
@@ -924,15 +1038,22 @@ class Lifter:
                 if t in self.entries:
                     # flags: the callee's inputs go out, the ones read after the call come back
                     rl = self.cur_rlive.get(ins.addr, RALL) & ~self.pres.get(t, 0)   # preserved: kept in place
-                    return (f"{{ PUSH32(c, {nxt}); X86_TICK(); X86_CALLM(0x{self.entry_live[t]:x}, 0x{live:x}, "
-                            f"0x{self.rentry[t] | R_ESP:x}, 0x{rl | R_ESP:x}, {self.fname(t)}(c)); }}")
+                    if t in NATIVE:
+                        return (f"{{ PUSH32(c, {nxt}); X86_TICK(); X86_CALLM(0x{self.entry_live[t]:x}, 0x{live:x}, "
+                                f"0x{self.rentry[t] | R_ESP:x}, 0x{rl | R_ESP:x}, {self.fname(t)}(c)); }}")
+                    known = self.esp_known(t)
+                    rr = rl & ~1 & ~R_ESP | (0 if known else R_ESP)
+                    return (f"{{ PUSH32(c, {nxt}); X86_TICK(); X86_CALLR(0x{self.entry_live[t]:x}, 0x{live:x}, 0x{rr:x}, "
+                            f"{4 + self.pops[t] if known else 0}, {'r_eax =' if rl & 1 else '(void)'}, {self.rcall(t)}); }}")
                 return f'TRAP(0x{ins.addr:x}u, "call to undecoded code");'
             k = self.import_of(ops[0])
             if k is not None:
                 return f"{{ PUSH32(c, {nxt}); X86_TICK(); x86_imports[{k}](c); }}"
-            return blk(f"uint32_t t = {rd[0]}; PUSH32(c, {nxt}); X86_TICK(); x86_icall(c, t);")
+            lo = self.cur_rlive.get(ins.addr, RALL)
+            out_ = self.ruses_indirect | (lo & ~(_EAX | _ECX | _EDX)) | R_ESP
+            return blk(f"uint32_t t = {rd[0]}; PUSH32(c, {nxt}); X86_TICK(); X86_CALLM(0x0, 0x{live:x}, 0x{out_:x}, 0x{lo | R_ESP:x}, x86_icall(c, t));")
         if mn == "ret":
-            return f"{{ ESP += {4 + (ops[0][1] if n else 0)}u; X86_RETM(0x{self.cur_need:x}, 0x{self.cur_rneed | R_ESP:x}, 0x{self.pres.get(self.cur_entry, 0):x}); }}"
+            return f"{{ ESP += {4 + (ops[0][1] if n else 0)}u; {self.leave_()} }}"
         # ---- x87 ----
         if mn[0] == "f":
             return self.lift_x87(ins, D, rd, wr)
@@ -1135,6 +1256,7 @@ class Lifter:
         self.cur_need = self.need[entry] | self.need_indirect
         self.cur_rneed = self.rneed[entry] | (self.rneed_indirect if entry in self.indirect else 0)
         self.cur_rlive = self.rlive.get(entry, {})
+        self.cur_keep = self.cur_rneed & ~self.pres.get(entry, 0) & ~R_ESP
         live = self.live.get(entry, {})
         labels = set()
         for a in addrs:
@@ -1157,8 +1279,7 @@ class Lifter:
                         labels.add(ins.next)
         if entry != addrs[0]:
             labels.add(entry)
-        name = self.fname(entry) + ("_lifted" if entry in NATIVE else "")
-        out = [f"void {name}(Cpu *X86_RESTRICT c) {{", f"    X86_ENTER(0x{entry:x}u);"]
+        out = [self.rproto(entry) + " {", f"    X86_ENTERR(0x{entry:x}u);"]
         if entry != addrs[0]:
             out.append(f"    goto L_{entry:08x};")
         # cmp/test + jcc pairs to fuse: the jump follows directly, nothing else jumps to it
@@ -1197,11 +1318,47 @@ class Lifter:
             self.slot_stats[0] += 1; self.slot_stats[1] += len(sl); self.slot_stats[2] += len(sl_where)
         fw_st, fw_ld = float_store_forwards(self.an, addrs, labels, fall) if FLOAD_FWD else ({}, {})
         fq_pos, fq_first = float_load_batches(self.an, addrs, labels, fall, set(fw_ld) | set(sl_where)) if FLOAD_BATCH else ({}, {})
+        sq_pos, sq_before, sq_after, sq_size = (float_store_batches(self.an, addrs, labels, fall, fq_first, set(fw_ld) | set(sl_where))
+                                                if FSTORE_BATCH else ({}, {}, {}, {}))
+        sq_put = {}                              # group -> stores really held back
+
+        def sq_issue(g):                         # the group's stores, in order
+            ks = sq_put.get(g, [])
+            if ks:
+                out.append(f"    ; SQ_END(sq_{g}); " + " ".join(f"SQ_GET(sq_{g}, {k}, sa_{g}_{k});" for k in ks))
         fq_addr = {}                             # load -> its address expression, filled below
+        loop_end = {}                            # a helped loop's last instruction -> its head
         for a in addrs:
             ins = self.an.ins[a]
+            if a in sq_before:
+                sq_issue(sq_before[a])
             if a in labels:
                 out.append(f"L_{a:08x}:")
+            x = xform_loop(self.an, a) if LOOP_HELPERS and a in labels else None
+            if x and not sl and not live.get(x[3], ALL) and x[3] in addrs:      # no flags read after it
+                out.append(f"    if (x86_xform_loop(EBP + 0x{x[0] & 0xFFFFFFFF:x}u, EBP + 0x{x[1] & 0xFFFFFFFF:x}u, EBP + 0x{x[2] & 0xFFFFFFFF:x}u, "
+                           f"ESI, EDI, EDX, ECX)) {{ ESI += (ECX + 1u) * EDX; EDI += (ECX + 1u) * EDX; ECX = 0xFFFFFFFFu; goto X_{a:08x}; }}")
+                loop_end[x[3]] = a
+                self.loops_helped = getattr(self, "loops_helped", 0) + 1
+            if a == 0x449539 and LOOP_HELPERS and not sl:   # colours and vertices picked by a list of bytes, to 0x449578
+                out.append("    if (x86_pick_loop(EBP, ESI, EDX, EBX, EDI)) { EDX = LD32(EBP + 8u); EAX = EDX; ESI = LD32(EBP - 8u); ECX = LD32(EBP - 0x14u); goto X_00449539; }")
+                loop_end[max(b for b in addrs if a < b < 0x449580 and self.an.ins[b].mn == "jb")] = a
+            if a == 0x43e315 and LOOP_HELPERS and not sl:   # points between two shapes, to 0x43e35b
+                out.append("    if (x86_blend_loop(ESP, ESI, ESI + EDI, EBP, EBX)) { ESI += 16u * EBX; EBP += 16u * EBX; EBX = 0; goto X_0043e315; }")
+                loop_end[0x43e35b] = a
+            if a == 0x44689e and LOOP_HELPERS and not sl and 0x446e55 in labels:   # lighting, all of its loops
+                out.append("    if (x86_light_loop(EBP)) goto L_00446e55;")
+            if a in TRI_LOOPS and LOOP_HELPERS and not sl and TRI_LOOPS[a][1] in labels:   # triangles to the screen
+                wide, end = TRI_LOOPS[a]
+                out.append(f"    if (x86_tris_loop(EBP, {wide})) {{ ECX = LD32(EBP + 0x18u); goto L_{end:08x}; }}")
+            if a in TRI_COPIES and LOOP_HELPERS and not sl:
+                pairs, last = TRI_COPIES[a]
+                out.append(f"    if (x86_tricopy_loop(EBP, ESI, EDI, EDX, {pairs})) goto X_{a:08x};")
+                loop_end[last] = a
+            if a in PLANE_LOOPS and LOOP_HELPERS and not sl:   # polygons facing away
+                step, last = PLANE_LOOPS[a]
+                out.append(f"    if (x86_plane_loop(ESI, EDI, EAX, ECX, {step}u, EBP + 0xbu)) goto X_{a:08x};")
+                loop_end[last] = a
             if a in fq_first:                    # the run's float loads, issued together
                 exprs = []
                 for b in fq_first[a]:
@@ -1209,7 +1366,7 @@ class Lifter:
                         code_b = self.lift(self.an.ins[b], live.get(b, ALL))
                     except (Unsupported, KeyError, IndexError, TypeError):
                         code_b = ""
-                    m = re.search(r"uint32_t m0 = ([^;]+);", code_b)
+                    m = re.search(r"x86_ea m0 = ([^;]+);", code_b)
                     if not m or code_b.count("LDF32(m0)") != 1:
                         exprs = None
                         break
@@ -1262,12 +1419,25 @@ class Lifter:
                     code = code.replace("LDF32(m0)", f"FQ(fq_{run}, {i})")
                 elif a in fq_addr:
                     raise Unsupported("float load batch")
+                if a in sq_pos:
+                    m = re.search(r"STF32\(m0, (\(float\)ST\(0\)|fsv_\d+)\);", code)
+                    if m:                        # otherwise it stays a store of its own, which no held store may pass
+                        g, k = sq_pos[a]
+                        code = code[:m.start()] + f"SQ_PUT(sq_{g}, {k}, {m.group(1)}); sa_{g}_{k} = m0;" + code[m.end():]
+                        out.append("    ; " + (f"uint32_t sq_{g}[{sq_size[g]}]; " if g not in sq_put else "") + f"x86_ea sa_{g}_{k};")
+                        sq_put.setdefault(g, []).append(k)
+                    else:
+                        raise Unsupported("float store batch")
             except (Unsupported, KeyError, IndexError, TypeError) as e:
                 self.unsupported[ins.mn] += 1
                 self.unsupported_ex = getattr(self, "unsupported_ex", {})
                 self.unsupported_ex.setdefault(ins.mn, f"{ins.addr:08x} {ins.text} [{type(e).__name__}: {e}] in {entry:08x}")
                 code = f'TRAP(0x{ins.addr:x}u, "unsupported instruction");'
             out.append(f"    /* {a:08x} {ins.text} */ {code}")
+            if a in sq_after:
+                sq_issue(sq_after[a])
+            if a in loop_end:
+                out.append(f"X_{loop_end[a]:08x}:;")
             if a in fall:
                 out.append("    " + self.goto(fall[a]))
         if sl:
@@ -1275,14 +1445,33 @@ class Lifter:
                            else f"ST32(fb_ + 0x{off & 0xFFFFFFFF:x}u, {slot_var(off, 'i')});") for off in sorted(sl)) + " "
             for n in range(3, len(out)):
                 ln = out[n]
-                m = re.search(r"X86_RETM?\(|X86_TAILM\(|\breturn;", ln)
+                m = re.search(r"X86_RET[MR]?\(|X86_TAIL[MR]\(|\breturn;", ln)
                 if m:
                     out[n] = ln[:m.start()] + wb + ln[m.start():]
         out.append("}")
-        lines = localize(out, self.entry_live[entry], self.rentry[entry] | R_ESP, self.x87_touchers())
+        lines = localize(out, self.entry_live[entry], self.rentry[entry] | R_ESP, self.x87_touchers(), self.leave_())
         if uses_cc:
             lines.insert(3, "    uint16_t x87_cc = 0;")
         return "\n".join(lines)
+
+    def rproto(self, e):
+        return f"uint32_t {self.fname(e)}_r(Cpu *X86_RESTRICT c, uint32_t r_esp" + "".join(
+            f", uint32_t r_{RN[i].lower()}" for i in R_ORDER if (self.rentry[e] >> i) & 1) + ")"
+
+    def wrapper(self, e):
+        """the function as the runtime, natives and indirect calls see it: registers in the Cpu. The
+        inner form leaves the registers it gives back unchanged to its caller, which is this."""
+        name = self.fname(e) + ("_lifted" if e in NATIVE else "")
+        need = self.rneed[e] | (self.rneed_indirect if e in self.indirect else 0)
+        keep = [i for i in range(8) if i != 4 and (need & self.pres.get(e, 0)) >> i & 1]
+        s = [f"void {name}(Cpu *X86_RESTRICT c) {{"]
+        s.append("    const uint32_t " + ", ".join(["sp = c->r[4]"] + [f"k{i} = c->r[{i}]" for i in keep]) + ";")
+        call = f"{self.fname(e)}_r(c, sp" + "".join(f", c->r[{i}]" for i in R_ORDER if (self.rentry[e] >> i) & 1) + ")"
+        s.append(f"    c->r[0] = {call};" if need & 1 and not (self.pres.get(e, 0) & 1) else f"    (void){call};")
+        if self.esp_known(e):
+            s.append(f"    c->r[4] = sp + {4 + self.pops[e]}u;")
+        s += [f"    c->r[{i}] = k{i};" for i in keep] + ["}"]
+        return "\n".join(s)
 
 
 # ---- guest registers in C locals ------------------------------------------------------------
@@ -1317,7 +1506,7 @@ def _wrap_flag_calls(code):
     return "".join(out)
 
 
-def localize(lines, entry_flags=ALL, entry_regs=RALL, x87_touch=None):
+def localize(lines, entry_flags, entry_regs, x87_touch, leave):
     res = []
     for k, line in enumerate(lines):
         if k == 0:                                 # signature
@@ -1325,7 +1514,8 @@ def localize(lines, entry_flags=ALL, entry_regs=RALL, x87_touch=None):
             continue
         if k == 1 and "X86_ENTER" in line:
             res.append(line)
-            res.append(f"    X86_LOADM(0x{entry_flags:x}, 0x{entry_regs:x});")
+            zero = [f"r_{RN[i].lower()} = 0" for i in range(8) if not (entry_regs >> i) & 1]
+            res.append(f"    X86_LOADR(0x{entry_flags:x});" + (f" uint32_t {', '.join(zero)};" if zero else "") + " X86_ENTRY_COPY();")
             continue
         head, sep, code = line.partition("*/ ")
         if not sep:
@@ -1333,7 +1523,7 @@ def localize(lines, entry_flags=ALL, entry_regs=RALL, x87_touch=None):
         code = _SYNC_CALL.sub(r"X86_CALL(\1);", code)
         if "x86_s" in code or "x86_r" in code:
             code = _wrap_flag_calls(code)
-        code = re.sub(r"\breturn;", "X86_RET();", code)
+        code = re.sub(r"\breturn;", leave, code)
         res.append(head + sep + code)
     if x87_touch is not None and X87_FUNCTION:
         try:
@@ -1354,7 +1544,7 @@ def localize(lines, entry_flags=ALL, entry_regs=RALL, x87_touch=None):
 # the block unchanged on the stack, and then the function keeps the plain form too.
 _X87_BARRIER = re.compile(r"x87_(?:fistp64|fninit|fnsave|frstor|fnstenv|fldenv)\(")
 _X87_ANY = re.compile(r"FPUSH\(c, |FPOP\(c\)|\bST\(\d\)|x87_fxch\(c, |x87_sw\(c\)|c->stiv\[|x87_fild64\(c, ")
-_BOUNDARY = re.compile(r"\bgoto\b|\bswitch\b|X86_CALLM?\(|X86_RETM?\(|X86_TAILM\(|TRAP\(|^L_[0-9a-f]+:|^\s*}\s*$")
+_BOUNDARY = re.compile(r"\bgoto\b|\bswitch\b|X86_CALL[MR]?\(|X86_RET[MR]?\(|X86_TAIL[MR]\(|TRAP\(|^L_[0-9a-f]+:|^\s*}\s*$")
 
 
 class _X87Fallback(Exception):
@@ -1525,8 +1715,10 @@ def x87_localize(lines):
 # handle (a slot collision, fild qword, x87 work on a boundary line) keep the per-block form.
 X87_FUNCTION = os.environ.get("NFS5_LIFT_X87FN", "1") != "0"   # off: per-block form only
 FLOAD_BATCH = os.environ.get("NFS5_LIFT_FQ", "1") != "0"        # off: each float load where it is
+SAVE_ELISION = os.environ.get("NFS5_LIFT_SAVES", "1") != "0"    # off: every register save and restore is done
 FRAME_SLOTS = os.environ.get("NFS5_LIFT_SLOTS", "0") == "1"     # on: stack slots in C locals (no gain measured on PS3)
-FLOAD_FWD = os.environ.get("NFS5_LIFT_FWD", "0") == "1"         # on: a float stored and read back keeps its value in a local (no gain measured)
+FLOAD_FWD = os.environ.get("NFS5_LIFT_FWD", "1") != "0"         # a float stored and read back keeps its value in a local
+FSTORE_BATCH = os.environ.get("NFS5_LIFT_SQ", "1") != "0"       # off: each float store where it is
 
 # x87 instructions that write memory or a guest register (they end a batch of float loads)
 _FQ_BARRIER = {"fst", "fstp", "fist", "fistp", "fisttp", "fnstsw", "fstsw", "fnstcw", "fstcw", "fnsave", "fsave",
@@ -1768,6 +1960,83 @@ def float_store_forwards(an, addrs, labels, fall):
     return stores, loads
 
 
+_SQ_PURE = {"mov", "movzx", "movsx", "lea", "add", "sub", "and", "or", "xor", "test", "cmp", "inc", "dec", "neg", "not", "shl",
+            "sal", "shr", "sar", "nop"}         # touch nothing but registers and their one memory operand
+SQ_MAX = 12
+
+
+def float_store_batches(an, addrs, labels, fall, fq_first, no_mem=()):
+    """Dword float stores held back and issued together (SQ_PUT, SQ_GET in x86.h):
+    ({store: (group, index)}, {address: group} to issue before it, {address: group} to issue after it,
+    {group: size}). A float reaches an integer register (for the byte swap) only through memory, a
+    load-hit-store stall on the PPU; held back, the group stalls once. A store's address is taken where it
+    stands, the order among the stores stays, and the group is issued before a label, a branch, a call,
+    anything not known to leave memory alone, and any access that may overlap a held store: it must use
+    the same registers, unchanged since, at an offset clear of it."""
+    from preserve import reg_writes
+    pos, before, after, size = {}, {}, {}, {}
+    held, g = [], 0                             # held: [store, (registers, offset) or None once a register changed]
+
+    def flush(where, a):
+        nonlocal g
+        if len(held) >= 2:
+            for i, (b, _t) in enumerate(held):
+                pos[b] = (g, i)
+            size[g] = len(held)
+            where[a] = g
+            g += 1
+        held.clear()
+
+    def terms(op):
+        return ((op[1] or ""), (op[2] or ""), (op[3] or ""), op[4] or 0), (op[5] or 0) & 0xFFFFFFFF
+
+    def clear_of(op):
+        regs, off = terms(op)
+        n = op[6]
+        for _b, t in held:
+            if t is None or t[0] != regs or n not in (1, 2, 4, 8, 10):
+                return False
+            d = (off - t[1]) & 0xFFFFFFFF       # the access starts d after the store
+            if d < 4 or d > 0x100000000 - n:
+                return False
+        return True
+
+    for a in addrs:
+        ins = an.ins[a]
+        mn, ops = ins.mn, ins.ops
+        mem = [o for o in ops if o[0] == "m"]
+        if a in labels:
+            flush(before, a)
+        if held and a in fq_first and not all(clear_of(an.ins[b].ops[0]) for b in fq_first[a]):
+            flush(before, a)
+        if a in no_mem:
+            pass                                # its operand is a local (a stack slot, a forwarded value)
+        elif _fq_store(ins) and not mem[0][1]:
+            held.append([a, terms(mem[0])])
+            if len(held) == SQ_MAX:
+                flush(after, a)
+        elif mn.startswith("f") and mn not in _FQ_BARRIER:
+            if held and mem and not clear_of(mem[0]):
+                flush(before, a)
+        elif mn in ("fnstsw", "fstsw") and not mem:
+            pass
+        elif mn in _SQ_PURE:
+            if held and mem and mn != "lea" and not clear_of(mem[0]):
+                flush(before, a)
+        elif held:
+            flush(before, a)
+        w = reg_writes(ins)
+        if w:
+            for h in held:
+                if h[1] is not None and any(n and (n not in R32 or w >> R32[n] & 1) for n in h[1][0][1:3]):
+                    h[1] = None
+        if a in fall:
+            flush(after, a)
+    if held:
+        flush(after, addrs[-1])
+    return pos, before, after, size
+
+
 def _fq_store(ins):
     return ins.mn in ("fst", "fstp") and len(ins.ops) == 1 and ins.ops[0][0] == "m" and ins.ops[0][6] == 4
 
@@ -1806,7 +2075,7 @@ def _fq_load(ins):
 
 _LABEL_LINE = re.compile(r"^L_([0-9a-f]{8}):")
 _GOTO_L = re.compile(r"\bgoto L_([0-9a-f]{8});")
-_CALL_TARGET = re.compile(r"X86_CALLM?\((?:0x[0-9a-f]+, ){0,4}([A-Za-z_]\w*?)(?:_([0-9a-f]{8}))?(?:\[\d+\])?\(c\b")
+_CALL_TARGET = re.compile(r"X86_CALL[MR]?\((?:0x[0-9a-f]+, ){0,4}(?:\d+, (?:r_eax =|\(void\)), )?([A-Za-z_]\w*?)(?:_([0-9a-f]{8})(?:_r)?)?(?:\[\d+\])?\(c\b")
 _HELPERS = {"x86_movs", "x86_stos", "x86_lods", "x86_scas", "x86_cmps", "x86_div8", "x86_div16", "x86_div32",
             "x86_idiv8", "x86_idiv16", "x86_idiv32", "x86_rdtsc", "x86_cpuid"}
 
@@ -1817,7 +2086,9 @@ def _x87_kind(code, touch):
     cond = bool(re.search(r"\bif \(", code))
     if "switch (" in code:
         return "switch", gotos
-    if "X86_RET" in code or "X86_TAILM" in code:
+    if "X86_CALLM" in code and "X86_RETR" in code:   # a tail jump to a native routine: a call, then the return
+        raise _X87Fallback("native tail")
+    if "X86_RET" in code or "X86_TAIL" in code:
         return ("cexit" if cond else "ret"), gotos
     if "TRAP(" in code:
         return "trap", gotos

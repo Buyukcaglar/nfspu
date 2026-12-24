@@ -474,3 +474,64 @@ uint64_t mmx_punpckhbw(uint64_t a, uint64_t b) {
 }
 uint64_t mmx_punpcklwd(uint64_t a, uint64_t b) { return pack4(W(a, 0), W(b, 0), W(a, 1), W(b, 1)); }
 uint64_t mmx_punpckhwd(uint64_t a, uint64_t b) { return pack4(W(a, 2), W(b, 2), W(a, 3), W(b, 3)); }
+
+#ifdef X86_MEMSTAT
+/* x86.h: memory access statistics. A load counts as "hit" when a store to the same 4 bytes was one of
+ * the last 4, 8 or 16 accesses of this thread; sp: the address is within 64 KB of the stack last seen. */
+#include <stdio.h>
+#define MS_N 16
+static __thread struct { uint32_t a[MS_N]; uint32_t n; } ms_ring;    /* word address + 1 of each access that stored, 0 for a load */
+static uint64_t ms_ld, ms_st, ms_fl, ms_fs, ms_h4, ms_h8, ms_h16, ms_fh;
+static __thread int ms_fnext;
+int x86_ms_on;
+/* where: by the caller's address (the code is inlined into the translated function); kind 0 float load, 1 float store, 2 a hit within 4, 3 any access */
+static struct { uintptr_t pc; uint32_t n[4]; } ms_site[1u << 18];
+static void ms_note(void *pc, int kind) {
+    uint32_t h = (uint32_t)(((uintptr_t)pc * 0x9E3779B97F4A7C15ull) >> 46), k;
+    for (k = 0; k < 64; k++, h = (h + 1) & 0x3FFFF) {
+        if (!ms_site[h].pc) ms_site[h].pc = (uintptr_t)pc;
+        if (ms_site[h].pc == (uintptr_t)pc) { ms_site[h].n[kind]++; return; }
+    }
+}
+void x86_ms_ld(uint32_t a, int n, int kind) {
+    uint32_t i;
+    if (!x86_ms_on) return;
+    if (kind) { ms_fl++; ms_fnext = 1; ms_note(__builtin_return_address(0), 0); return; }
+    ms_ld++; ms_note(__builtin_return_address(0), 3);
+    for (i = 1; i <= MS_N; i++)
+        if (ms_ring.a[(ms_ring.n - i) % MS_N] == (a >> 2) + 1u) {
+            if (i <= 4) { ms_h4++; ms_note(__builtin_return_address(0), 2); }
+            if (i <= 8) ms_h8++;
+            ms_h16++;
+            if (ms_fnext) ms_fh++;
+            break;
+        }
+    ms_fnext = 0;
+    ms_ring.a[ms_ring.n++ % MS_N] = 0;
+}
+void x86_ms_st(uint32_t a, int n, int kind) {
+    if (!x86_ms_on) return;
+    if (kind) { ms_fs++; ms_note(__builtin_return_address(0), 1); return; }
+    ms_st++; ms_note(__builtin_return_address(0), 3);
+    ms_ring.a[ms_ring.n++ % MS_N] = (a >> 2) + 1u;
+}
+void x86_ms_frames(unsigned frames) {      /* a frame: averages since the last call */
+    fprintf(stderr, "memstat: a frame: %llu loads, %llu stores; float loads %llu, float stores %llu (each one memory round trip on the PPU); "
+            "loads of a word stored within 4/8/16 accesses: %llu/%llu/%llu, of those floats %llu\n",
+            (unsigned long long)(ms_ld / frames), (unsigned long long)(ms_st / frames), (unsigned long long)(ms_fl / frames),
+            (unsigned long long)(ms_fs / frames), (unsigned long long)(ms_h4 / frames), (unsigned long long)(ms_h8 / frames),
+            (unsigned long long)(ms_h16 / frames), (unsigned long long)(ms_fh / frames));
+    {   /* the sites of these frames: address relative to x86_ms_frames, counts */
+        FILE *f = fopen("memsites.txt", "w");
+        uint32_t i;
+        if (f) {
+            fprintf(f, "%u\n", frames);
+            for (i = 0; i < 1u << 18; i++)
+                if (ms_site[i].pc) fprintf(f, "%lld %u %u %u %u\n", (long long)(ms_site[i].pc - (uintptr_t)x86_ms_frames), ms_site[i].n[0], ms_site[i].n[1], ms_site[i].n[2], ms_site[i].n[3]);
+            fclose(f);
+        }
+        memset(ms_site, 0, sizeof ms_site);
+    }
+    ms_ld = ms_st = ms_fl = ms_fs = ms_h4 = ms_h8 = ms_h16 = ms_fh = 0;
+}
+#endif

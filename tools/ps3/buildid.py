@@ -131,9 +131,9 @@ class Objects:
             f.write(sig + '\n')
 
 
-def lifter_identity():
-    """What made _work/gen: the manifest lift.py writes there, else what can still be told."""
-    gen = os.path.join(WORK, 'gen')
+def lifter_identity(gen=None):
+    """What made _work/gen (or another folder with a translation): the manifest lift.py writes there, else what can still be told."""
+    gen = gen or os.path.join(WORK, 'gen')
     out = {}
     man = os.path.join(gen, 'nfs5_lift_manifest.json')
     if os.path.exists(man):

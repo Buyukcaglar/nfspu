@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.2 — 2026-12-25
+
+- PS3: races run at about 56-59 fps at 1920x1080 (before: about 25-35), depending on the camera view.
+- PS3 and PS Vita: the system keyboard opens for the game's text fields, such as the player name (#5).
+- PS3 and PS Vita: the Controllers menu takes the controller's buttons, triggers and sticks when it waits
+  for a new control (#5).
+- PS3: L2 and R2 also work on controllers that do not report how far they are pressed (#5; not tried on
+  such a controller).
+- Windows: the Logitech RS50 is recognised under all its USB ids and by name (#2; not tried on a real one).
+  `wheel_gas` and the other axis options also accept "axis 3".
+
+Notes: [docs/RELEASE_NOTES_v1.0.2.md](docs/RELEASE_NOTES_v1.0.2.md).
+
 ## v1.0.1 — 2026-12-22
 
 - The pointer no longer moves with the steering during a race (#1, #3); the pad still moves it in the

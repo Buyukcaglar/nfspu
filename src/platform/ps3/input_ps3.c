@@ -28,6 +28,7 @@ static uint32_t g_t0;
 static int g_init;
 static u8 g_seen[MAX_PADS], g_pressure[MAX_PADS];
 static InputPad g_pad[MAX_PADS];       /* last state of each slot (a read with len 0 means no change) */
+static uint8_t g_presses[MAX_PADS];     /* 1: this pad has sent a pressure for L2 or R2; 2: logged that it sends none */
 static int g_npads;
 static int g_split;                      /* the second pad is player 2's alone */
 static volatile int osk_state;           /* on-screen keyboard: 0 idle, 1 open, 2 entered, 3 cancelled */
@@ -92,9 +93,9 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
             if (!info.status[i]) { g_seen[i] = 0; memset(&g_pad[i], 0, sizeof g_pad[i]); continue; }
             g_npads++;
             if (!g_seen[i]) {
-                g_seen[i] = 1;
+                g_seen[i] = 1; g_presses[i] = 0;
                 g_pressure[i] = ioPadSetPressMode((u32)i, 1) == 0;
-                rt_log("input: pad in slot %d", i + 1);
+                rt_log("input: pad in slot %d (%04x:%04x, pressure mode %s)", i + 1, (unsigned)info.vendor_id[i], (unsigned)info.product_id[i], g_pressure[i] ? "on" : "off");
             }
             memset(&d, 0, sizeof d);
             if (ioPadGetData((u32)i, &d) == 0 && d.len > 0) {
@@ -109,7 +110,15 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
                 B(PAD_SELECT, BTN_SELECT); B(PAD_START, BTN_START); B(PAD_L3, BTN_L3); B(PAD_R3, BTN_R3);
                 B(PAD_UP, BTN_UP); B(PAD_DOWN, BTN_DOWN); B(PAD_LEFT, BTN_LEFT); B(PAD_RIGHT, BTN_RIGHT);
 #undef B
-                if (g_pressure[i] && d.len >= 20) { p.l2 = (uint8_t)d.PRE_L2; p.r2 = (uint8_t)d.PRE_R2; }
+                /* A pad that is not a DualShock 3 may accept the pressure mode and then send 0 for every
+                 * pressure, and gas and brake would be dead (a precaution: no such pad was tried). So the
+                 * pressures count once one has come; until then L2 and R2 are on or off. */
+                if (d.PRE_L2 || d.PRE_R2) g_presses[i] = 1;
+                else if (!g_presses[i] && (d.BTN_L2 || d.BTN_R2)) {
+                    g_presses[i] = 2;
+                    rt_log("input: the pad in slot %d sends no pressure for L2 / R2 (yet): on or off", i + 1);
+                }
+                if (g_pressure[i] && d.len >= 20 && g_presses[i] == 1) { p.l2 = (uint8_t)d.PRE_L2; p.r2 = (uint8_t)d.PRE_R2; }
                 else { p.l2 = d.BTN_L2 ? 255 : 0; p.r2 = d.BTN_R2 ? 255 : 0; }
                 g_pad[i] = p;
             }
