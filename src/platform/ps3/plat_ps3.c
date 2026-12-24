@@ -39,6 +39,8 @@ void plat_sleep_ms(uint32_t ms) {
     usleep(ms * 1000u);
 }
 
+void plat_sleep_real_us(uint32_t us) { usleep(us); }
+
 int plat_mkdir(const char *path) { return mkdir(path, 0777); }
 
 int plat_rmdir(const char *path) { return rmdir(path); }
@@ -107,6 +109,14 @@ int plat_thread_start(void (*fn)(void *), void *arg, uint32_t stack_size) {
     sys_ppu_thread_t t;
     return sysThreadCreate(&t, fn, arg, 1500, stack_size, 0, (char *)"guest");
 }
+
+#ifndef X86_PROF_BUILD
+void rt_pacer(void *arg);
+void plat_pacer_start(void) {           /* above the guest threads: it only sets a flag and sleeps */
+    sys_ppu_thread_t t;
+    sysThreadCreate(&t, rt_pacer, NULL, 1000, 16 * 1024, 0, (char *)"pacer");
+}
+#endif
 
 void plat_thread_exit(void) { sysThreadExit(0); }
 

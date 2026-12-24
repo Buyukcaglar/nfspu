@@ -115,8 +115,12 @@ python -I tools/vita/build_vita.py --full               (also nfspu_full.vpk, wi
 ## 7. Release files
 
 ```
-python -I tools/release.py --version 1.0.1
+python -I tools/release.py --version 1.0.2
 ```
 
-It builds all three and writes the release files to `_work/release/v1.0.1`: the Windows zip, the PS3 PKG
+It builds all three and writes the release files to `_work/release/v1.0.2`: the Windows zip, the PS3 PKG
 and the Vita VPK, none with game data or the patch's files, with `SHA256SUMS.txt`.
+
+The PS3 version in the releases is built with `build_ps3.py --hot-gcc`: the translated code goes through a
+newer PS3 compiler (ps3toolchain, GCC 13) in WSL, named by the environment variable `NFS5_PPU_GCC`. This is
+what makes races run at 56-59 fps; without the option the build works but is slower.

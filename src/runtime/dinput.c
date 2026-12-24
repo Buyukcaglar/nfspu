@@ -193,11 +193,11 @@ static uint8_t g_keys[256];
 static InputPad g_pads[2];
 /* While the game waits for a new control (its controller screen), the pad must not post menu keys and its
  * buttons, D-pad, sticks and triggers must all reach the game; a button whose menu key went out is
- * hidden from the joystick until released (g_menu_held). Detecting that wait in this game is still to be
- * done: nothing sets g_remap_seen yet. */
+ * hidden from the joystick until released (g_menu_held). A control's box (class FEControllerSetupControl)
+ * has FIELD_ACTIVE while it waits, seen when it is drawn (setup_draw). */
 static uint32_t g_menu_held;            /* pad 1 buttons posted as menu keys, still held */
-static uint32_t g_remap_ms;             /* the prompt's last joystick read */
-static int g_remap_seen;                /* it has read at least once */
+static uint32_t g_remap_ms;             /* the waiting box last drawn */
+static int g_remap_seen;                /* it has been at least once */
 static int remap_waiting(void) { return g_remap_seen && plat_ticks_ms() - g_remap_ms < 250u; }
 /* the pad's buttons as the joystick reports them: in the menus and the remap prompt without those held
  * for menu keys (in a race cross is also a game button, so only in the prompt there); in the prompt
@@ -362,8 +362,147 @@ static void pump_key_msgs(void) {
     }
     g_menu_held = posted;
 }
+/* Text entry. Consoles have no keyboard, so while the game waits for text the system's on-screen keyboard
+ * is shown with the text so far, and what it returns replaces it. There are two kinds of field, both found
+ * when they are drawn: the draw method's place in their method tables leads here first.
+ * - The front end's (class FEInputBox and the two made from it: player names and the like) take characters
+ *   from the window's messages. FIELD_FLAGS has FIELD_ACTIVE while one takes the keys, and FIELD_SHOWN leads
+ *   to its text part, whose string is at PART_TEXT. It is sent Backspaces and the characters, a few at a time
+ *   (the game's list of keys is short, and it takes one a frame), and Enter once it shows the text: that lets
+ *   the field go, and selecting it opens the keyboard again. Cancelling the keyboard sends Enter alone.
+ *   The first key is lost, and a dialog still flying in takes none, so what did not arrive is sent again.
+ * - The name of a saved replay (HTextEntryVisual in HReplaySave) takes one character a frame, the last typed
+ *   first: its text is written in place. It is open as long as it is drawn; its buttons do the rest. */
+#define FIELD_DRAW 0x3Cu                /* the draw method's place in a front-end method table */
+#define FIELD_FLAGS 0x10Cu
+#define FIELD_ACTIVE 0x40u
+#define FIELD_STORE 0x140u              /* the object that keeps the text */
+#define FIELD_SHOWN 0x144u
+#define FIELD_HIDDEN 0x154u             /* byte: shown as stars */
+#define PART_TEXT 0x3Cu
+#define STORE_STRING 0x5B53C8u          /* the store's method table when it is one string (FEStringAccessor) */
+#define STORE_MAX 0x18u                 /* that one's maximum length */
+#define KEYS_HEAD 0x69E0D8u             /* the game's list of typed keys: empty when the two are equal */
+#define KEYS_TAIL 0x69E568u
+#define ENTRY_TABLE 0x5B3160u           /* HTextEntryVisual's method table; draw at + 0x18 */
+#define ENTRY_TEXT 0x108u
+#define ENTRY_LEN 0x148u
+#define ENTRY_MAX 0x14Cu
+#define REPLAY_SAVE_DRAWS 0x42E2C9u     /* where HReplaySave's call of it returns to */
+static uint32_t g_field, g_field_from, g_field_t;       /* the field now open, since when, and when last drawn */
+
+static void field_seen(uint32_t self, int open) {
+    uint32_t now = plat_ticks_ms();
+    if (open) {
+        if (g_field != self || now - g_field_t > 1000) g_field_from = now;
+        g_field = self; g_field_t = now;
+    } else if (g_field == self) g_field = 0;
+}
+static void field_draw(Cpu *c) { field_seen(ECX, (LD32(ECX + FIELD_FLAGS) & FIELD_ACTIVE) != 0); x86_icall(c, 0x4CC950u); }
+static void field_draw_chat(Cpu *c) { field_seen(ECX, (LD32(ECX + FIELD_FLAGS) & FIELD_ACTIVE) != 0); x86_icall(c, 0x4C33C0u); }
+static void setup_draw(Cpu *c) {
+    if (LD32(ECX + FIELD_FLAGS) & FIELD_ACTIVE) { g_remap_ms = plat_ticks_ms(); g_remap_seen = 1; }
+    x86_icall(c, 0x51C670u);
+}
+static void entry_draw(Cpu *c) { if (LD32(ESP) == REPLAY_SAVE_DRAWS) field_seen(ECX, 1); x86_icall(c, 0x430D80u); }
+void dinput_hook_fields(void) {
+    ST32(0x5B60ACu + FIELD_DRAW, rt_host_fn(field_draw, "FEInputBox::draw"));
+    ST32(0x5B59E4u + FIELD_DRAW, rt_host_fn(field_draw, "FEInputBox::draw"));
+    ST32(0x5B5AC8u + FIELD_DRAW, rt_host_fn(field_draw_chat, "FEChatInputBox::draw"));
+    ST32(0x5BAC84u + FIELD_DRAW, rt_host_fn(setup_draw, "FEControllerSetupControl::draw"));
+    ST32(ENTRY_TABLE + 0x18u, rt_host_fn(entry_draw, "HTextEntryVisual::draw"));
+}
+
+static uint32_t field_text(uint32_t field) {
+    uint32_t part = LD32(field + FIELD_SHOWN);
+    if (LD32(field) == ENTRY_TABLE) return field + ENTRY_TEXT;
+    return part ? LD32(part + PART_TEXT) : 0;
+}
+
+/* a character the game's names do not take (strict: a file's name too) */
+static int name_drops(char ch, int strict) { return (uint8_t)ch < 32 || ch == '%' || (strict && strchr("\\/:*?\"<>|", ch)); }
+static int field_shows(uint32_t at, const char *text, int strict) {
+    for (; *text; text++) if (!name_drops(*text, strict) && LD8(at++) != (uint8_t)*text) return 0;
+    return LD8(at) == 0;
+}
+
+static void osk_tick(void) {
+    static enum { IDLE, OPEN, SEND, ENTER, DONE } phase;        /* DONE: nothing until the field is let go */
+    static uint32_t field, max, sent_t; /* the field it is open for, and its longest text; when keys were last sent */
+    static char text[64], keys[256 + 64];
+    static int replace, tries, pos, len;
+    uint32_t now = plat_ticks_ms(), at, k;
+    int i, r, idle;
+    if (!g_field || now - g_field_t > (phase == OPEN ? 5000u : 1000u) || (phase != IDLE && g_field != field)) {    /* it went away */
+        if (phase == OPEN) input_osk_close();
+        phase = IDLE;
+        return;
+    }
+    at = field_text(g_field);
+    if (phase == IDLE) {
+        uint32_t store;
+        int hidden = 0;
+        max = 63;
+        if (!at || now - g_field_from < 500) return;
+        if (LD32(g_field) == ENTRY_TABLE) store = g_field + ENTRY_MAX;
+        else {
+            hidden = LD8(g_field + FIELD_HIDDEN);
+            if (!(store = LD32(g_field + FIELD_STORE))) return;
+            store = LD32(store) == STORE_STRING ? store + STORE_MAX : 0;
+        }
+        if (store && LD32(store) - 1u < max) max = LD32(store);
+        for (k = 0; k < max && !hidden && LD8(at + k); k++) text[k] = (char)LD8(at + k);
+        text[k] = 0;
+        field = g_field;
+        phase = input_osk_open("Enter text", text, (int)max) == 0 ? OPEN : DONE;       /* PC: no on-screen keyboard */
+        return;
+    }
+    if (phase == OPEN) {
+        if ((r = input_osk_poll(text, sizeof text)) == 0) return;
+        text[max] = 0;
+        replace = r > 0;
+        tries = pos = len = 0;
+        sent_t = now - 1000;
+        phase = SEND;
+        if (LD32(field) == ENTRY_TABLE) {
+            phase = DONE;
+            if (!replace) return;
+            for (i = 0, k = 0; text[i] && k < LD32(field + ENTRY_MAX) && k < 63; i++)
+                if (!name_drops(text[i], 1)) ST8(at + k++, (uint8_t)text[i]);  /* as the game */
+            ST8(at + k, 0);
+            ST32(field + ENTRY_LEN, k);
+            return;
+        }
+    }
+    idle = LD32(KEYS_HEAD) == LD32(KEYS_TAIL);
+    if (phase == SEND) {
+        if (pos < len) {
+            if (!idle || now - sent_t < 250) return;
+            for (i = 0; i < 8 && pos < len; i++) win_post_char((uint8_t)keys[pos++]);
+            sent_t = now;
+            return;
+        }
+        if (!idle || now - sent_t < 600) return;
+        if (replace && at && !field_shows(at, text, 0) && !field_shows(at, text, 1) && tries++ < 6) {
+            for (len = 0, k = at; len < 255 && LD8(k); k++) keys[len++] = 8;
+            keys[len++] = 8;            /* one more: the key that is lost */
+            memcpy(keys + len, text, strlen(text));
+            len += (int)strlen(text);
+            pos = 0;
+            return;
+        }
+        phase = ENTER;
+        tries = 0;
+        sent_t = now - 1500;
+    }
+    if (phase != ENTER || now - sent_t < 1500) return;
+    if (tries++ == 10) { phase = DONE; return; }
+    sent_t = now;
+    win_post_char(0x0D);
+}
+
 static void pump_mouse_msgs(void);
-static void pump_all(void) { pump_key_msgs(); pump_mouse_msgs(); dsound_pump(); }
+static void pump_all(void) { pump_key_msgs(); osk_tick(); pump_mouse_msgs(); dsound_pump(); }
 __attribute__((constructor)) static void hook_key_msgs(void) { rt_input_hook = pump_all; }
 
 /* The host's mouse. The game has two ways to read it (MOUSE_MODE). In mode 4, the menus', it listens to
@@ -413,7 +552,12 @@ static void pad_pointer(void) {
     last_ms = now;
     if (input_script_pointer(&g_mouse.u, &g_mouse.v)) g_mouse.moved = 3;
     if (dt > 0.1f) dt = 0;              /* a gap (loading, the race): no time passed for the pointer */
-    if (!p->connected || remap_waiting()) { held = 0; return; }
+    if (!p->connected) { held = 0; return; }
+    if (remap_waiting()) {
+        if (held & 1u << PAD_CROSS) g_mouse.buttons &= ~1u;     /* let go of the click that opened the prompt */
+        held = b & 1u << PAD_CROSS;     /* the control just bound, still held: not a click */
+        return;
+    }
     if (pad_drives()) {
         if (held & 1u << PAD_CROSS) g_mouse.buttons &= ~1u;     /* let go of a click it was holding */
         held = b & 1u << PAD_CROSS;     /* held on into the pause menu: not a click there */

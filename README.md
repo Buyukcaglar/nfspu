@@ -20,6 +20,10 @@ Frames the port saved during races.
 
 ## Versions
 
+- **v1.0.2**, 2026-12-25: PS3 races at about 56-59 fps (from 25-35), the consoles' system keyboard for player
+  names, controller buttons bind in the Controllers menu, Logitech RS50 pedals again.
+  [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.2),
+  [notes](docs/RELEASE_NOTES_v1.0.2.md).
 - **v1.0.1**, 2026-12-22: the pointer no longer follows the steering in a race, the PS3 and PS Vita start
   without `FE.TXT`, Logitech RS50 pedals.
   [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.1),
@@ -56,7 +60,7 @@ Full list: [docs/FEATURES.md](docs/FEATURES.md).
 | | Windows | PlayStation 3 | PS Vita |
 |---|---|---|---|
 | Resolution | the screen's own (any) | 1920x1080 | 960x544 |
-| Frame rate in a race | full speed | about 25-35 fps | about 20 fps |
+| Frame rate in a race | full speed | about 56-59 fps | about 20 fps |
 | Needs | Windows 10 or later (64-bit), OpenGL 2.1 | homebrew-enabled firmware (CFW or HEN) | HENkaku/Ensō and VitaShell |
 
 ## Install
@@ -65,9 +69,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFSPU-v1.0.1-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFSPU-v1.0.1-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFSPU-v1.0.1-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFSPU-v1.0.2-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFSPU-v1.0.2-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFSPU-v1.0.2-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 Every platform needs a **game folder**: the game's data with Verok's patch v1.0.6 unpacked over it.
 

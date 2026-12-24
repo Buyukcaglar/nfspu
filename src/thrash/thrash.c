@@ -20,6 +20,7 @@
 #include "autopilot.h"
 #include "vjob.h"
 #include "thrash_vjob.h"
+#include "mixvec.h"
 
 /* time spent converting locked surfaces, logged every 100 unlocks */
 static uint32_t prof_lock_ms, prof_unlock_ms, prof_n, slow_told;   /* slow_told: slow lock lines logged */
@@ -164,7 +165,7 @@ static struct {
     int vx, vy, vw, vh;                 /* clip rectangle: origin and size, as the DX7 driver keeps it */
     uint32_t material;                  /* clear colour */
     uint32_t bsrc, bdst;                /* blend factors (BF_*) */
-    GfxVertex batch[MAX_BATCH];
+    GfxVertex batch[MAX_BATCH] __attribute__((aligned(16)));
     GfxVertex *vbuf;                    /* the open batch: batch, or the renderer's room (gfx_vertex_space) */
     uint32_t nbatch;
     int prim;
@@ -308,12 +309,14 @@ static int whole_texture_tris(void) {
  * outer edges (up into the sky) and a dark seam down its middle (owner report, 2026-12-03). Such
  * draws are sampled clamped: inside the texture nothing changes, at the edges the texture's own
  * edge texels are used. Draws that tile (any u or v outside [0, 1], such as the road) keep wrapping. */
-static inline uint32_t uv_out(float f) {               /* 1 unless -1/4096 <= f <= 1 + 1/4096 (NaN: 1) */
-    uint32_t b, a;
-    memcpy(&b, &f, 4);
-    a = b & 0x7fffffffu;                                /* positive: up to 1 + 2^-12; negative: down to -2^-12 */
+static inline uint32_t uv_out_w(uint32_t b) {          /* a float's word: 1 unless -1/4096 <= f <= 1 + 1/4096 (NaN: 1) */
+    uint32_t a = b & 0x7fffffffu;                       /* positive: up to 1 + 2^-12; negative: down to -2^-12 */
     return a > (0x3f800800u - (b >> 31) * (0x3f800800u - 0x39800000u));
 }
+static inline uint32_t uv_out(float f) { uint32_t b; memcpy(&b, &f, 4); return uv_out_w(b); }
+/* what tris() noted of the open batch's vertices as it wrote them: how many it wrote, their largest positive
+ * finite rhw word, whether any u or v is outside [0, 1]. When it wrote them all, nothing is read again. */
+static uint32_t bt_n, bt_mx, bt_uv;
 static int uv_inside_unit(void) {                       /* integer and branch-free: it sees every vertex of most batches */
     uint32_t i, out = 0;
     for (i = 0; i < T.nbatch; i++) out |= uv_out(T.vbuf[i].u) | uv_out(T.vbuf[i].v);
@@ -322,6 +325,7 @@ static int uv_inside_unit(void) {                       /* integer and branch-fr
 
 static uint32_t fr_why[], fr_draws, fr_verts;
 static void flush(void) {
+    HOT(HS_FLUSH, T.nbatch);
     if (T.nbatch) {
         fr_why[9]++; fr_draws++; fr_verts += T.nbatch;     /* FR_OTHER unless reserve() names the reason */
         if (vj_batch) {
@@ -331,11 +335,11 @@ static void flush(void) {
             if (dl < 0) dl = getenv("NFS5_DRAWLOG") != NULL;
             if ((!T.bstate.linear && T.sc != 1.0f) || T.bstate.address == GFX_ADDR_WRAP || T.bstate.address_v == GFX_ADDR_WRAP || dl) vj_sync();
             gfx_rhw_hint = vj_mx + 1u;
-        }
+        } else if (bt_n == T.nbatch) gfx_rhw_hint = bt_mx + 1u;
         draw_log();
         if (!T.bstate.linear && T.sc != 1.0f && whole_texture_tris()) T.bstate.linear = 1;
         if ((T.bstate.address == GFX_ADDR_WRAP || T.bstate.address_v == GFX_ADDR_WRAP) && T.bstate.tex
-            && (T.bstate.linear || T.bstate.mip) && uv_inside_unit())
+            && (T.bstate.linear || T.bstate.mip) && (bt_n == T.nbatch ? !bt_uv : uv_inside_unit()))
             T.bstate.address = T.bstate.address_v = GFX_ADDR_CLAMP;
         gfx_draw(&T.bstate, T.prim, T.vbuf, T.nbatch);
         gfx_rhw_hint = 0;
@@ -343,13 +347,14 @@ static void flush(void) {
     }
     T.nbatch = 0;
     vj_batch = 0; vj_mx = 0;
+    bt_n = bt_mx = bt_uv = 0;
 }
 
 /* Why batches end (audit P1, T2.P2): counted where the next primitive cannot join the open batch, by
  * the first thing that differs, in this order. "other" is every flush from elsewhere (the frame's end,
  * a lock, a texture upload, a clear). Logged every 600 page flips; counting only, nothing changes. */
 enum { FR_PRIM, FR_TEX, FR_BLEND, FR_ALPHA, FR_DEPTH, FR_FILTER, FR_FOG, FR_TEXOP, FR_FULL, FR_OTHER, FR_COUNT };
-static uint32_t fr_why[FR_COUNT], fr_draws, fr_verts, fr_prims_in;
+static uint32_t fr_why[FR_COUNT], fr_draws, fr_verts, fr_prims_in, fr_eights;
 static int flush_reason(int prim, uint32_t n) {
     const GfxState *a = &T.bstate, *b = &R.st;
     (void)n;
@@ -367,10 +372,10 @@ static void flush_stats(void) {
     static uint32_t flips;
     if (++flips % 600u) return;
     rt_log("thrash: batches end: prim %u, texture %u, blend %u, alpha test %u, depth %u, filter/address %u, fog/specular %u, texture op %u, full %u, other %u; "
-           "%u draws, %u vertices, %u primitives reserved (600 flips)",
+           "%u draws, %u vertices, %u primitives reserved, %u triangles by the vector unit (600 flips)",
            fr_why[FR_PRIM], fr_why[FR_TEX], fr_why[FR_BLEND], fr_why[FR_ALPHA], fr_why[FR_DEPTH], fr_why[FR_FILTER], fr_why[FR_FOG], fr_why[FR_TEXOP],
-           fr_why[FR_FULL], fr_why[FR_OTHER], fr_draws, fr_verts, fr_prims_in);
-    memset(fr_why, 0, sizeof fr_why); fr_draws = fr_verts = fr_prims_in = 0;
+           fr_why[FR_FULL], fr_why[FR_OTHER], fr_draws, fr_verts, fr_prims_in, fr_eights);
+    memset(fr_why, 0, sizeof fr_why); fr_draws = fr_verts = fr_prims_in = fr_eights = 0;
 }
 
 static GfxVertex *reserve(int prim, uint32_t n) {
@@ -1703,6 +1708,114 @@ void thrash_drawquad_wf(const uint32_t *w, const float *f) {
     if (worker_up || r_dirty) { prim_words(4, w, 4); return; }
     r_quad(w, f);
 }
+/* n triangles over vertices at v, picked by the list l of isz-byte indices (0: in order). With vertex jobs the state
+ * is looked at once a run, as nothing can change it in between, and the words go straight to their rooms: by way of
+ * tri_culled's array each was stored and read back at once, a stall (load-hit-store) on the PPU. The jobs are the
+ * same ones, primitive for primitive. */
+enum { TRIS_MESH, TRIS_STRIP, TRIS_FAN };
+static inline void tri_corners(int shape, uint32_t i, uint32_t *a, uint32_t *b, uint32_t *c) {
+    if (shape == TRIS_MESH) { *a = 3 * i; *b = 3 * i + 1; *c = 3 * i + 2; }
+    else if (shape == TRIS_FAN) { *a = 0; *b = i + 1; *c = i + 2; }
+    else { *a = i; *b = i & 1 ? i + 2 : i + 1; *c = i & 1 ? i + 1 : i + 2; }
+}
+/* Without jobs: a triangle's words by the vector unit, byte-swapped as they are loaded and stored once, so none is
+ * stored and read back (that stalled the PPU several times a triangle, some 1,700 cycles). As r_tri: the same
+ * tests, vertices and batches. Fog and the notes for flush() read the game's own words. The three addresses are
+ * three variables and the batch's count is kept here between reserve()s for the same reason: as an array and in T
+ * they went through memory. */
+#define TV_AT(x) (v + vs * (l ? LD16(l + isz * (x)) : (x)))
+#define TV_VERT(g, d) do { \
+        const uint32_t w3 = LD32((g) + 12u); \
+        mv_put((d) + 4, mv_ld(X86_PTR((g) + 16u))); \
+        if (kx.flat) (d)[4] = 0xFFFFFFFFu; \
+        if (kx.fog == 2) { if ((int32_t)w3 > 0) (d)[5] = (LD32((g) + 20u) & 0xFFFFFFu) | (uint32_t)kx.fr[w3 >> 16] << 24; } \
+        else if (kx.fog == 1) { const uint32_t w2 = LD32((g) + 8u); (d)[5] = (uint32_t)(w2 & 0x80000000u ? kx.fz0 : kx.fz[w2 >> 16]) << 24; } \
+        if ((int32_t)w3 > (int32_t)mx && w3 < 0x7f800000u) mx = w3; \
+        if (wraps) out |= uv_out_w(LD32((g) + 24u)) | uv_out_w(LD32((g) + 28u)); \
+    } while (0)
+static inline __attribute__((always_inline)) void tris_vec(uint32_t v, uint32_t l, uint32_t isz, const int shape, uint32_t n) {
+    const VCtx kx = R.k;
+    const mv_f none = MV_ALL(-0.0f), limit = R.cull == CULL_CCW ? MV_ALL(0.0f) : MV_ALL(-1.0f);
+    const uint32_t vs = T.vertex_size, cull = R.cull;
+    const int wraps = R.st.address == GFX_ADDR_WRAP || R.st.address_v == GFX_ADDR_WRAP;
+    uint32_t i, *d = NULL, mx = bt_mx, out = bt_uv, clear = 0, room = 0, put = 0;     /* room: vertices the batch still takes; put: written since reserve() */
+    fr_eights += n;
+    for (i = 0; i < n; i++) {
+        uint32_t p, q, s;
+        mv_f a, b, c, t;
+        tri_corners(shape, i, &p, &q, &s);
+        p = TV_AT(p); q = TV_AT(q); s = TV_AT(s);
+        a = mv_ld(X86_PTR(p)); b = mv_ld(X86_PTR(q)); c = mv_ld(X86_PTR(s));
+        if (cull != CULL_NONE) {        /* cross2, then visible_f and gpu_culled_f in one: truncated or not, the sign has to be right */
+            t = mv_madd(b - a, mv_yx(c - a), none);
+            t = t - mv_yx(t);
+            if (cull == CULL_CCW ? !mv_first_ge(t, limit) : mv_first_gt(t, limit)) continue;
+        }
+        if (room < 3) {
+            T.nbatch += put; fr_prims_in += put / 3u; bt_n += put; put = 0;
+            bt_mx = mx; bt_uv = out;
+            d = (uint32_t *)reserve(GFX_TRIS, 3);               /* may draw the open batch */
+            bt_n += 3; room = MAX_BATCH - T.nbatch;
+            mx = bt_mx; out = bt_uv; clear = 1;
+        } else { room -= 3; put += 3; }
+        if (!--clear) {                                         /* the ring's lines, eight triangles ahead */
+            clear = 8;
+            if (T.vbuf != T.batch) gfx_vertex_touch((GfxVertex *)d, room + 3 < 24 ? room + 3 : 24);
+        }
+        mv_put(d, a); mv_put(d + 8, b); mv_put(d + 16, c);
+        TV_VERT(p, d); TV_VERT(q, d + 8); TV_VERT(s, d + 16);
+        d += 24;
+    }
+    T.nbatch += put; fr_prims_in += put / 3u; bt_n += put;
+    bt_mx = mx; bt_uv = out;
+}
+#undef TV_AT
+#undef TV_VERT
+static void tris(uint32_t v, uint32_t l, uint32_t isz, int shape, uint32_t n) {
+    HOT(HS_DRAWTRIS, n);
+    const uint32_t vs = T.vertex_size;
+    uint32_t i = 0, k, m, mx, at[3];
+#define VTX_AT(x) (v + vs * (l ? LD16(l + isz * (x)) : (x)))
+    if (!n) return;
+    if (!worker_up && r_dirty) { r_snapshot(&R); r_dirty = 0; }
+    if (!thrash_vjob && !worker_up && !R.k.scaled && R.k.bias == 0.0f) {
+        if (shape == TRIS_MESH) tris_vec(v, l, isz, TRIS_MESH, n);
+        else if (shape == TRIS_STRIP) tris_vec(v, l, isz, TRIS_STRIP, n);
+        else tris_vec(v, l, isz, TRIS_FAN, n);
+        return;
+    }
+    if (!thrash_vjob || worker_up) {
+        for (; i < n; i++) { tri_corners(shape, i, &at[0], &at[1], &at[2]); tri_culled(VTX_AT(at[0]), VTX_AT(at[1]), VTX_AT(at[2])); }
+        return;
+    }
+    while (i < n) {
+        GfxVertex *room = vj_room(GFX_TRIS, VJ_TRI, 3);      /* may draw the open batch or start a job */
+        uint32_t *d = (uint32_t *)room;
+        m = n - i - 1;                                       /* more that fit in the same job and batch */
+        if (m > VJOB_MAX - vj->nprim) m = VJOB_MAX - vj->nprim;
+        if (m > (MAX_BATCH - T.nbatch) / 3) m = (MAX_BATCH - T.nbatch) / 3;
+        if (m) {
+            memset(vj->kind + vj->nprim, VJ_TRI, m);
+            vj->nprim += m; vj->bytes += 3 * m * (uint32_t)sizeof(GfxVertex);
+            T.nbatch += 3 * m; fr_prims_in += m;
+            if (T.vbuf != T.batch) gfx_vertex_touch(room + 3, 3 * m);
+            vj_next = (uint8_t *)(room + 3 + 3 * m);
+        }
+        for (mx = vj_mx, m += i + 1; i < m; i++) {
+            tri_corners(shape, i, &at[0], &at[1], &at[2]);
+            for (k = 0; k < 3; k++, d += 8) {
+                const uint32_t a = VTX_AT(at[k]);
+                const uint32_t w0 = LD32(a), w1 = LD32(a + 4u), w2 = LD32(a + 8u), b = LD32(a + 12u);
+                const uint32_t w4 = LD32(a + 16u), w5 = LD32(a + 20u), w6 = LD32(a + 24u), w7 = LD32(a + 28u);
+                d[0] = w0; d[1] = w1; d[2] = w2; d[3] = b; d[4] = w4; d[5] = w5; d[6] = w6; d[7] = w7;
+                if ((int32_t)b > (int32_t)mx && b < 0x7f800000u) mx = b;
+            }
+        }
+        vj_mx = mx;
+    }
+#undef VTX_AT
+}
+
 API(drawtrifan) {
     uint32_t n = ARG(0), v = ARG(1), i;
     for (i = 0; i < n; i++) tri_culled(v, vtx(v, i + 1), vtx(v, i + 2));
@@ -1749,8 +1862,8 @@ API(tfree) {
     RET(1, SUCCESS);
 }
 API(drawtrimesh) {
-    uint32_t n = ARG(0), v = ARG(1), l = ARG(2), i;
-    for (i = 0; i < n; i++) tri_culled(vtx(v, idx(l, 3 * i)), vtx(v, idx(l, 3 * i + 1)), vtx(v, idx(l, 3 * i + 2)));
+    uint32_t n = ARG(0), v = ARG(1), l = ARG(2);
+    if (n < 0x80000000u) tris(v, l, T.index_size, TRIS_MESH, n);
     RET(3, 0);
 }
 API(drawquadmesh) {
@@ -1800,13 +1913,11 @@ static int draw_prim(uint32_t p) {
     case 1: for (i = 0; i < n; i++) point(AT(i)); break;
     case 2: for (i = 0; i + 1 < n; i += 2) line(AT(i), AT(i + 1)); break;
     case 3: for (i = 0; i + 1 < n; i++) line(AT(i), AT(i + 1)); break;
-    case 4: for (i = 0; i + 2 < n; i += 3) tri_culled(AT(i), AT(i + 1), AT(i + 2)); break;
+    case 4: tris(v, l, 2, TRIS_MESH, n / 3); break;
     case 5:
-        for (i = 0; i + 2 < n; i++)
-            if (i & 1) tri_culled(AT(i), AT(i + 2), AT(i + 1));
-            else tri_culled(AT(i), AT(i + 1), AT(i + 2));
+        if (n > 2) tris(v, l, 2, TRIS_STRIP, n - 2);
         break;
-    case 6: for (i = 1; i + 1 < n; i++) tri_culled(AT(0), AT(i), AT(i + 1)); break;
+    case 6: if (n > 2) tris(v, l, 2, TRIS_FAN, n - 2); break;
     default: rt_log("thrash: primitive type %u not known", type); return 0;
     }
 #undef AT

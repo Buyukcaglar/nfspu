@@ -68,9 +68,24 @@ static void script_run(void) {           /* under g_m */
     keyq_script_run(x86_det || rt_fixclock ? rt_guest_ms() : SDL_GetTicks());   /* det mode: the virtual clock */
 }
 
-/* wheels neither SDL's list nor their name tells: Logitech's RS50 ("RS50 Base for PlayStation/PC", #2) */
+/* wheels neither SDL's list nor their name tells: Logitech's RS50. Its id differs by version and mode (c275, c276; the
+ * "Logitech RS50 Base for PlayStation/PC" of #2 is c272), so the name counts as well */
 static int is_rs50(SDL_Joystick *j) {
-    return SDL_JoystickGetVendor(j) == 0x046d && (SDL_JoystickGetProduct(j) == 0xc276 || SDL_JoystickGetProduct(j) == 0xc275);
+    int id = SDL_JoystickGetProduct(j);
+    const char *name = SDL_JoystickName(j);
+    return SDL_JoystickGetVendor(j) == 0x046d && (id == 0xc272 || id == 0xc275 || id == 0xc276 || (name && SDL_strcasestr(name, "RS50")));
+}
+
+/* an axis number from port.txt: the first number in the value, as "axis 3" was read as 0, the steering (#2);
+ * -1: not set, no number in it, or no such axis */
+static int cfg_axis(const char *key, int n) {
+    const char *v = rt_cfg_str(key, NULL), *q = v;
+    int a;
+    if (!v || !*v) return -1;
+    while (*q && (*q < '0' || *q > '9')) q++;
+    a = *q && !(q > v && q[-1] == '-') ? SDL_atoi(q) : -1;
+    if (a >= n || (a < 0 && !strchr(v, '-'))) { rt_log("input: %s = %s: not an axis of this wheel (0 to %d), ignored", key, v, n - 1); return -1; }
+    return a;
 }
 
 static uint8_t dik_of(SDL_Scancode s) {
@@ -129,6 +144,7 @@ void input_sdl_init(void) {
         if (d.type == SDL_JOYSTICK_TYPE_FLIGHT_STICK) { d.vendor_id = 0x044f; d.product_id = 0xb67c; }   /* a T.Flight Hotas 4 */
         if (getenv("NFS5_TEST_WHEEL_NAME") && strstr(getenv("NFS5_TEST_WHEEL_NAME"), "RS50")) {   /* X, Z, Rx, Ry, Rz (#2) */
             d.type = SDL_JOYSTICK_TYPE_UNKNOWN; d.product_id = 0xc276; d.vendor_id = 0x046d; d.naxes = 5;
+            if (strstr(getenv("NFS5_TEST_WHEEL_NAME"), "Base")) { d.type = SDL_JOYSTICK_TYPE_WHEEL; d.product_id = 0xc272; d.naxes = 8; }   /* the reporter's: 8 axes, only 0, 3, 4, 5 real */
         }
         d.name = getenv("NFS5_TEST_WHEEL_NAME") ? getenv("NFS5_TEST_WHEEL_NAME") : "Test wheel";
         if (SDL_JoystickAttachVirtualEx(&d) < 0) rt_log("input: test wheel: %s", SDL_GetError());
@@ -143,7 +159,7 @@ static void test_wheel(SDL_Joystick *j, int start) {   /* under g_m */
     if (!t || !g_wheel_virtual) return;
     if (start && getenv("NFS5_TEST_WHEEL_LATE")) return;   /* as a real wheel: no values until the first update */
     if (getenv("NFS5_TEST_WHEEL_ZERO") && SDL_GetTicks() < 3000) {   /* as some wheels on Windows: every axis */
-        for (i = 0; i < 3; i++) SDL_JoystickSetVirtualAxis(j, i, 0);   /* reads 0 until real values come */
+        for (i = 0; i < SDL_JoystickNumAxes(j); i++) SDL_JoystickSetVirtualAxis(j, i, 0);   /* reads 0 until real values come */
         SDL_JoystickUpdate();
         return;
     }
@@ -161,9 +177,10 @@ static void test_wheel(SDL_Joystick *j, int start) {   /* under g_m */
     } else if (!start && SDL_GetTicks() >= 5000) sscanf(t, "%f,%f,%f", &st, &gas, &brk);
     SDL_JoystickSetVirtualAxis(j, 0, (Sint16)(st * 32767));
     if (is_rs50(j)) {                    /* hand brake and clutch at rest; the pedals rest at the low end */
-        SDL_JoystickSetVirtualAxis(j, 1, -32768); SDL_JoystickSetVirtualAxis(j, 4, -32768);
-        SDL_JoystickSetVirtualAxis(j, 2, (Sint16)(gas * 65535 - 32768));
-        SDL_JoystickSetVirtualAxis(j, 3, (Sint16)(brk * 65535 - 32768));
+        int na = SDL_JoystickNumAxes(j), g = na >= 6 ? 3 : 2;
+        for (i = 1; i < na; i++) SDL_JoystickSetVirtualAxis(j, i, -32768);
+        SDL_JoystickSetVirtualAxis(j, g, (Sint16)(gas * 65535 - 32768));
+        SDL_JoystickSetVirtualAxis(j, g + 1, (Sint16)(brk * 65535 - 32768));
     } else {
         SDL_JoystickSetVirtualAxis(j, 1, (Sint16)(32767 - gas * 65535));
         SDL_JoystickSetVirtualAxis(j, 2, (Sint16)(32767 - brk * 65535));
@@ -279,8 +296,8 @@ static void wheel_open(int index) {      /* under g_m */
     g_wheel_naxes = n;
     g_wheel_is_wheel = SDL_JoystickGetType(j) == SDL_JOYSTICK_TYPE_WHEEL || is_rs50(j) ||
                        (SDL_JoystickName(j) && (SDL_strcasestr(SDL_JoystickName(j), "wheel") || SDL_strcasestr(SDL_JoystickName(j), "racing")));
-    g_wheel_steer = rt_cfg_int("wheel_steer", 0);
-    if (g_wheel_steer < 0 || g_wheel_steer >= n) g_wheel_steer = 0;
+    g_wheel_steer = cfg_axis("wheel_steer", n);
+    if (g_wheel_steer < 0) g_wheel_steer = 0;
     memset(g_wheel_known, 0, sizeof g_wheel_known);
     memset(g_wheel_zero, 0, sizeof g_wheel_zero);
     last_gas = last_brk = last_lever = -2;
@@ -301,8 +318,8 @@ static void wheel_open(int index) {      /* under g_m */
      * numbers the axes a device has in the order X, Y, Z, Rx, Ry, Rz: X alone goes before, or X and Z, or
      * all three. */
     if (is_rs50(j) && n >= 4) { g_wheel_cfg_gas = n >= 6 ? 3 : n - 3; g_wheel_cfg_brake = g_wheel_cfg_gas + 1; }
-    if ((axis_cfg = rt_cfg_int("wheel_gas", -1)) >= 0 && axis_cfg < n) g_wheel_cfg_gas = axis_cfg;
-    if ((axis_cfg = rt_cfg_int("wheel_brake", -1)) >= 0 && axis_cfg < n) g_wheel_cfg_brake = axis_cfg;
+    if ((axis_cfg = cfg_axis("wheel_gas", n)) >= 0) g_wheel_cfg_gas = axis_cfg;
+    if ((axis_cfg = cfg_axis("wheel_brake", n)) >= 0) g_wheel_cfg_brake = axis_cfg;
     g_wheel_scale = 1.0f;
     if (g_wheel_is_wheel) {
         int rot = rt_cfg_int("wheel_rotation", 0), lock = rt_cfg_int("wheel_lock", 270);

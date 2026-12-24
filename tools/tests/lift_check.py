@@ -64,19 +64,24 @@ def value(rnd):
 def masks(gen):
     """per function: registers every return stores, and those proved unchanged"""
     out = {}
-    for f in glob.glob(os.path.join(gen, 'nfs5_[0-9]*.c')):
+    for f in glob.glob(os.path.join(gen, 'nfs5_*.c')):
         cur = None
         for line in open(f, encoding='utf8'):
-            m = re.match(r'void nfs5_([0-9a-f]{8})\(', line)
+            m = re.match(r'uint32_t nfs5_([0-9a-f]{8})_r\(', line)
             if m:
                 cur = int(m.group(1), 16)
                 out[cur] = [0xFF, 0xFF, 0]
+            elif re.match(r'void nfs5_[0-9a-f]{8}(_lifted)?\(', line):
+                wrap = 0                        # the wrapper: what it puts back in the Cpu besides
+            elif cur and line.startswith('    c->r[') and 'wrap' in dir():
+                wrap |= 1 << int(line[9])
+                out[cur][0] |= wrap
             elif cur:
-                for m in re.finditer(r'X86_RETM\(0x[0-9a-f]+, (0x[0-9a-f]+), (0x[0-9a-f]+)\)', line):
+                for m in re.finditer(r'X86_RETR\(0x[0-9a-f]+, (0x[0-9a-f]+), (0x[0-9a-f]+), \d+\)', line):
                     out[cur][0] &= int(m.group(1), 16)
                     out[cur][1] &= int(m.group(2), 16)
                     out[cur][2] = 1
-                if 'X86_TAILM(' in line:
+                if 'X86_TAILR(' in line:
                     out[cur][2] = 2
     return out
 

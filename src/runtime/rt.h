@@ -52,6 +52,8 @@ extern void (*rt_idle_hook)(void);              /* polled while every guest thre
 extern void (*rt_input_hook)(void);             /* polled at thread switches, at most every 5 ms */
 extern void (*rt_exit_hook)(int code);          /* the game's ExitProcess; none: exit(code) */
 extern int rt_race_display;                     /* thrash: the race's display mode is set (not the 640x480 menus) */
+void win_post_char(uint32_t ch);                 /* WM_CHAR to the game window */
+void dinput_hook_fields(void);                  /* the on-screen keyboard for the game's text fields (dinput.c) */
 void win_post_key(uint8_t dik, int down);       /* WM_KEYDOWN / WM_KEYUP to the game window (win_user.c) */
 void win_post_mouse(uint32_t msg, uint32_t wp, uint32_t lp);
 
@@ -95,15 +97,19 @@ void rt_prof_dump(void);
 int rt_prof_on(void);                           /* the sampling profiler runs */
 void rt_prof_timers(const char *list);          /* exact timers for these functions (hex, comma-separated) */
 int rt_prof_timers_on(void);
+extern uint32_t rt_timer_calls;                /* multimedia timer callbacks run so far (sched.c; NFS5_PACELOG) */
+void autopilot_car_pos(int n, float *xz);      /* autopilot.c */
 struct Cpu *rt_running_cpu(void);               /* the guest thread holding the run token (sched.c) */
 /* Parallel regions (sched.c): the calling thread gives the run token to another runnable thread and
  * goes on without it, beside it, until rt_par_end takes the token back. For code the game itself
- * guards with its own lock (the sound service, dsound.c). Off unless rt_par_sound; never in
+ * guards with its own lock (the sound service, dsound.c). Only with rt_par_sound (on by default on the PS3); never in
  * deterministic mode; begin does nothing when no other thread can run. Imports called meanwhile
  * take the token back for the call (rt_par_pause / rt_par_resume, core.c x86_icall). */
 extern int rt_par_sound;
 extern void (*rt_par_core_hook)(void);          /* platform: put the calling thread on a free core (once, at its first region) */
 extern volatile int rt_npar;                    /* threads in a parallel region now */
+int  rt_mix_lock(struct Cpu *c);            /* take the locks the mixer is known to use, all or none: 1 if all are held (native.c) */
+void rt_mix_unlock(struct Cpu *c);
 void rt_par_begin(struct Cpu *c);
 void rt_par_end(struct Cpu *c);
 int rt_par_pause(struct Cpu *c);                /* 1: c was parallel and now holds the token */

@@ -1,6 +1,6 @@
 """Makes the release files of a version: no game data in any of them.
 
-usage: python -I tools/release.py [--version 1.0.1] [--no-build]
+usage: python -I tools/release.py [--version 1.0.2] [--no-build]
 
   NFSPU-v<ver>-Windows-x64.zip            NFSPU/ nfspu.exe + its DLLs, README.txt, LICENSE.txt, NOTICE.md,
                                           THIRD_PARTY_NOTICES.md, LICENSES/, recomplauncher.json
@@ -25,6 +25,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, '_work')
+PS3_GEN = os.path.join(WORK, 'gen_n16')      # the translation with every loop helper; without it, _work/gen
 # texts: public/ and public/release/ in the private repository, the root and docs/release/ in the public one
 PUBLIC = os.path.join(ROOT, 'public') if os.path.isdir(os.path.join(ROOT, 'public')) else ROOT
 TEXTS = os.path.join(PUBLIC, 'release') if PUBLIC != ROOT else os.path.join(ROOT, 'docs', 'release')
@@ -96,7 +97,8 @@ def windows(ver, out, build):
 
 def ps3(ver, out, build):
     if build:
-        run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'ps3', 'build_ps3.py')])
+        run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'ps3', 'build_ps3.py'), '--hot-gcc', '--jobs', '2']
+            + (['--gen', PS3_GEN] if os.path.isdir(PS3_GEN) else []))      # the fast build (59 fps), as measured
     sys.path.insert(0, os.path.join(ROOT, 'tools', 'ps3'))
     import package
     pkg = package.make(os.path.join(WORK, 'ps3', 'nfspu.elf'), with_data=False)
@@ -119,7 +121,7 @@ def vita(ver, out, build):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--version', default='1.0.1')
+    ap.add_argument('--version', default='1.0.2')
     ap.add_argument('--no-build', action='store_true', help='package the builds that are there')
     a = ap.parse_args()
     out = os.path.join(WORK, 'release', 'v' + a.version)

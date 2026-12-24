@@ -8,6 +8,7 @@ void *plat_alloc_arena(uint32_t size);   /* zero-filled */
 uint32_t plat_ticks_ms(void);
 uint64_t plat_ticks_us(void);         /* for profiling */
 void plat_sleep_ms(uint32_t ms);
+void plat_sleep_real_us(uint32_t us);            /* PS3: also in deterministic mode */
 int plat_mkdir(const char *path);
 int plat_rmdir(const char *path);
 int plat_is_dir(const char *path);      /* 1 dir, 0 file, -1 missing */

@@ -1,7 +1,7 @@
-Need for Speed: Porsche Unleashed - native PlayStation 3 port, v1.0.1
+Need for Speed: Porsche Unleashed - native PlayStation 3 port, v1.0.2
 https://github.com/Buyukcaglar/nfspu
 
-NFSPU-v1.0.1-PS3-NFSPU0001-nodata.pkg is the program only. It is translated from Verok's unofficial
+NFSPU-v1.0.2-PS3-NFSPU0001-nodata.pkg is the program only. It is translated from Verok's unofficial
 patch v1.0.6 for the game; Verok is the patch's original author and owner (USRDIR/LICENSES/NOTICE.md).
 It contains none of the game's data and none of the patch's files: you need your own copy of Need for
 Speed: Porsche Unleashed / Porsche 2000 (a PC disc) and Verok's patch v1.0.6 (nfs5verok106.zip).
@@ -40,13 +40,14 @@ example webMAN's, or a USB stick and a file manager).
 4. GOOD TO KNOW
 
    - The race runs at 1920x1080 with Verok's widescreen view and the game's best settings, at about
-     25-35 fps.
+     56-59 fps, depending on the camera view (test race; the bumper view is the fastest).
    - Saves and the log (nfspu.log) are in /dev_hdd0/game/NFSPU0001/USRDIR/USER.
    - Network play: LAN games find every PC, PS3 and PS Vita running this port on your network; a race
      with a console runs in the game's "positional" mode whatever the host picks.
    - Port options (anti-aliasing, filtering, race display size, rumble strength, wheels, text
-     language) are in USER/port.txt, explained inside. Anti-aliasing (antialias = 2 or 4) costs
-     about no frame rate in races; it starts off.
+     language) are in USER/port.txt, explained inside. If the controls feel slow, fliplate = 0 there
+     shows each picture a little sooner, with a less even frame rate. Anti-aliasing (antialias = 2
+     or 4) starts off.
 
 Need for Speed: Porsche Unleashed is (c) Electronic Arts. This project is unaffiliated with Electronic
 Arts and with Verok. Verok's patch is Verok's, who keeps every right to it. This project's own code is

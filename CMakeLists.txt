@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(nfspu VERSION 1.0.1 LANGUAGES C)      # the version: exe properties, About box, log
+project(nfspu VERSION 1.0.2 LANGUAGES C)      # the version: exe properties, About box, log
 # The PC build is the arithmetic reference: a multiply and an add are never fused into one operation
 # (the guest's x87 code has no such operation), whatever the host processor offers.
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
@@ -33,7 +33,7 @@ endif()
 add_library(nfs5_runtime STATIC
     src/runtime/core.c src/runtime/galloc.c src/runtime/sched.c src/runtime/win_kernel.c src/runtime/win_misc.c
     src/runtime/win_more.c src/runtime/win_reg.c src/runtime/win_sock.c src/runtime/win_user.c src/runtime/win_module.c
-    src/runtime/dinput.c src/runtime/autopilot.c src/runtime/native.c src/platform/net_bsd.c
+    src/runtime/dinput.c src/runtime/autopilot.c src/runtime/native.c src/runtime/native_fast.c src/platform/net_bsd.c
     src/thrash/thrash.c src/thrash/gfxcap.c src/sound/dsound.c)
 target_compile_definitions(nfs5_runtime PRIVATE GFX_CAPTURE)      # PC only: the driver-command capture (gfxcap.c)
 target_include_directories(nfs5_runtime PUBLIC src/runtime src/thrash src/platform)

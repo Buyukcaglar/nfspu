@@ -32,11 +32,11 @@ OUT = os.path.join(WORK, 'vita')
 TITLE = 'Need for Speed: Porsche Unleashed'
 SHORT_TITLE = TITLE                    # the name under the bubble: the full title (owner's request)
 TITLE_ID = 'NFSPU0001'
-APP_VER = '01.01'
+APP_VER = '01.02'
 
 SRCS = ['src/x86/x86.c', 'src/runtime/core.c', 'src/runtime/galloc.c', 'src/runtime/sched.c', 'src/runtime/win_kernel.c',
         'src/runtime/win_misc.c', 'src/runtime/win_more.c', 'src/runtime/win_reg.c', 'src/runtime/win_sock.c', 'src/platform/net_bsd.c',
-        'src/runtime/win_user.c', 'src/runtime/win_module.c', 'src/runtime/dinput.c', 'src/runtime/native.c',
+        'src/runtime/win_user.c', 'src/runtime/win_module.c', 'src/runtime/dinput.c', 'src/runtime/native.c', 'src/runtime/native_fast.c',
         'src/thrash/thrash.c', 'src/sound/dsound.c', 'src/platform/keyq.c', 'src/runtime/autopilot.c',
         'src/platform/vita/plat_vita.c', 'src/platform/vita/gfx_vita.c', 'src/platform/vita/audio_vita.c',
         'src/platform/vita/input_vita.c', 'src/platform/vita/main_vita.c']
@@ -122,7 +122,7 @@ def frame(fid, text, attrs, style):
 
 
 def display_version():
-    """the version as players read it (APP_VER has room for two numbers only: v1.0.1 is 01.01)"""
+    """the version as players read it (APP_VER has room for two numbers only: v1.0.2 is 01.02)"""
     return 'v' + version()
 
 

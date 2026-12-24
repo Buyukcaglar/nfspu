@@ -128,53 +128,102 @@ static inline uint64_t x86_bs64(uint64_t v) {
  * per-function copy in lifted code (X86_LOAD). Guest stores go through byte pointers, which may alias
  * anything, so with the global the compiler reloaded x86_mem after every guest store. */
 #define X86_MEMB x86_mem
+/* A guest address in a host register. X86_EA adds a small offset to a register: on the 64-bit PPU
+ * without wrapping at 32 bits (a valid pointer plus such an offset does not wrap). */
+#if defined(__PPU__)
+typedef uint64_t x86_ea;
+#define X86_EA(r, d) ((x86_ea)(uint32_t)(r) + (x86_ea)(int64_t)(d))
+#else
+typedef uint32_t x86_ea;
+#define X86_EA(r, d) ((uint32_t)(r) + (uint32_t)(d))
+#endif
 #define X86_PTR(a) (X86_MEMB + (uint32_t)(a))
 
-static inline uint8_t x86_ld8_(const uint8_t *m, uint32_t a) { return m[a]; }
-static inline uint16_t x86_ld16_(const uint8_t *m, uint32_t a) { uint16_t v; memcpy(&v, m + a, 2); return X86_LE16(v); }
-static inline uint32_t x86_ld32_(const uint8_t *m, uint32_t a) { uint32_t v; memcpy(&v, m + a, 4); return X86_LE32(v); }
-static inline uint64_t x86_ld64_(const uint8_t *m, uint32_t a) { uint64_t v; memcpy(&v, m + a, 8); return X86_LE64(v); }
-static inline void x86_st8_(uint8_t *m, uint32_t a, uint8_t v) { m[a] = v; }
-static inline void x86_st16_(uint8_t *m, uint32_t a, uint16_t v) { v = X86_LE16(v); memcpy(m + a, &v, 2); }
-static inline void x86_st32_(uint8_t *m, uint32_t a, uint32_t v) { v = X86_LE32(v); memcpy(m + a, &v, 4); }
-static inline void x86_st64_(uint8_t *m, uint32_t a, uint64_t v) { v = X86_LE64(v); memcpy(m + a, &v, 8); }
-static inline float x86_ldf32_(const uint8_t *m, uint32_t a) { uint32_t u = x86_ld32_(m, a); float f; memcpy(&f, &u, 4); return f; }
-static inline double x86_ldf64_(const uint8_t *m, uint32_t a) { uint64_t u = x86_ld64_(m, a); double f; memcpy(&f, &u, 8); return f; }
-static inline void x86_stf32_(uint8_t *m, uint32_t a, float f) { uint32_t u; memcpy(&u, &f, 4); x86_st32_(m, a, u); }
-static inline void x86_stf64_(uint8_t *m, uint32_t a, double f) { uint64_t u; memcpy(&u, &f, 8); x86_st64_(m, a, u); }
+/* -DX86_MEMSTAT (development, PC): counts memory accesses, and loads of an address stored a few accesses
+ * before. On the PPU each of those stalls (load-hit-store); x86.c prints the counts. */
+#ifdef X86_MEMSTAT
+void x86_ms_ld(uint32_t a, int n, int kind);
+void x86_ms_st(uint32_t a, int n, int kind);
+#else
+#define x86_ms_ld(a, n, k) ((void)0)
+#define x86_ms_st(a, n, k) ((void)0)
+#endif
+/* GCC 13 for the PPU often loads a word plainly and swaps it with three more instructions; these always use the
+ * one that swaps. The hint tells it that lwbrx clears the upper half of the register. */
+#if defined(__PPU__) && __GNUC__ >= 8 && defined(X86_SWAP_TRY)      /* measured slower on the console: off */
+#define X86_SWAP_ASM 1
+typedef uint32_t __attribute__((may_alias, aligned(1))) x86_u32a;
+#endif
+static inline uint8_t x86_ld8_(const uint8_t *m, x86_ea a) { x86_ms_ld((uint32_t)a, 1, 0); return m[a]; }
+static inline uint16_t x86_ld16_(const uint8_t *m, x86_ea a) { x86_ms_ld((uint32_t)a, 2, 0); uint16_t v; memcpy(&v, m + a, 2); return X86_LE16(v); }
+#ifdef X86_SWAP_ASM
+static inline uint32_t x86_ld32_(const uint8_t *m, x86_ea a) {
+    unsigned long v;
+    x86_ms_ld((uint32_t)a, 4, 0);
+    __asm__("lwbrx %0,%y1" : "=r"(v) : "Z"(*(const x86_u32a *)(m + a)));
+    if (v >> 32) __builtin_unreachable();
+    return (uint32_t)v;
+}
+#else
+static inline uint32_t x86_ld32_(const uint8_t *m, x86_ea a) { x86_ms_ld((uint32_t)a, 4, 0); uint32_t v; memcpy(&v, m + a, 4); return X86_LE32(v); }
+#endif
+static inline uint64_t x86_ld64_(const uint8_t *m, x86_ea a) { x86_ms_ld((uint32_t)a, 8, 0); uint64_t v; memcpy(&v, m + a, 8); return X86_LE64(v); }
+static inline void x86_st8_(uint8_t *m, x86_ea a, uint8_t v) { x86_ms_st((uint32_t)a, 1, 0); m[a] = v; }
+static inline void x86_st16_(uint8_t *m, x86_ea a, uint16_t v) { x86_ms_st((uint32_t)a, 2, 0); v = X86_LE16(v); memcpy(m + a, &v, 2); }
+#ifdef X86_SWAP_ASM
+static inline void x86_st32_(uint8_t *m, x86_ea a, uint32_t v) { x86_ms_st((uint32_t)a, 4, 0); __asm__("stwbrx %1,%y0" : "=Z"(*(x86_u32a *)(m + a)) : "r"(v)); }
+#else
+static inline void x86_st32_(uint8_t *m, x86_ea a, uint32_t v) { x86_ms_st((uint32_t)a, 4, 0); v = X86_LE32(v); memcpy(m + a, &v, 4); }
+#endif
+static inline void x86_st64_(uint8_t *m, x86_ea a, uint64_t v) { x86_ms_st((uint32_t)a, 8, 0); v = X86_LE64(v); memcpy(m + a, &v, 8); }
+static inline float x86_ldf32_(const uint8_t *m, x86_ea a) { x86_ms_ld(0, 0, 1); uint32_t u = x86_ld32_(m, a); float f; memcpy(&f, &u, 4); return f; }
+static inline double x86_ldf64_(const uint8_t *m, x86_ea a) { x86_ms_ld(0, 0, 1); uint64_t u = x86_ld64_(m, a); double f; memcpy(&f, &u, 8); return f; }
+static inline void x86_stf32_(uint8_t *m, x86_ea a, float f) { x86_ms_st(0, 0, 1); uint32_t u; memcpy(&u, &f, 4); x86_st32_(m, a, u); }
+static inline void x86_stf64_(uint8_t *m, x86_ea a, double f) { x86_ms_st(0, 0, 1); uint64_t u; memcpy(&u, &f, 8); x86_st64_(m, a, u); }
 /* n bytes from guest address s to d (bytes keep their guest order, so no swapping; ranges must not overlap) */
 static inline void x86_copy_(uint8_t *m, uint32_t d, uint32_t s, uint32_t n) { memcpy(m + d, m + s, n); }
-#define LD8(a) x86_ld8_(X86_MEMB, (uint32_t)(a))
-#define LD16(a) x86_ld16_(X86_MEMB, (uint32_t)(a))
-#define LD32(a) x86_ld32_(X86_MEMB, (uint32_t)(a))
-#define LD64(a) x86_ld64_(X86_MEMB, (uint32_t)(a))
-#define ST8(a, v) x86_st8_(X86_MEMB, (uint32_t)(a), (uint8_t)(v))
-#define ST16(a, v) x86_st16_(X86_MEMB, (uint32_t)(a), (uint16_t)(v))
-#define ST32(a, v) x86_st32_(X86_MEMB, (uint32_t)(a), (uint32_t)(v))
-#define ST64(a, v) x86_st64_(X86_MEMB, (uint32_t)(a), (uint64_t)(v))
-#define LDF32(a) x86_ldf32_(X86_MEMB, (uint32_t)(a))
+#define LD8(a) x86_ld8_(X86_MEMB, (x86_ea)(a))
+#define LD16(a) x86_ld16_(X86_MEMB, (x86_ea)(a))
+#define LD32(a) x86_ld32_(X86_MEMB, (x86_ea)(a))
+#define LD64(a) x86_ld64_(X86_MEMB, (x86_ea)(a))
+#define ST8(a, v) x86_st8_(X86_MEMB, (x86_ea)(a), (uint8_t)(v))
+#define ST16(a, v) x86_st16_(X86_MEMB, (x86_ea)(a), (uint16_t)(v))
+#define ST32(a, v) x86_st32_(X86_MEMB, (x86_ea)(a), (uint32_t)(v))
+#define ST64(a, v) x86_st64_(X86_MEMB, (x86_ea)(a), (uint64_t)(v))
+#define LDF32(a) x86_ldf32_(X86_MEMB, (x86_ea)(a))
 /* A run of float loads issued together (the lifter's float_load_batches): FQ_LD puts guest word a
  * in slot k of the run's array, FQ reads it back as a float. On the PPU a value goes from an integer
  * to a float register only through memory, and GCC converts every value through one stack slot,
  * so each load stalled on the store just before it (load-hit-store); here each value has its own
  * slot and all of a run's stores come before its first float load. */
 #ifdef __PPU__
-#define FQ_LD(q, k, a) __asm__("stw %1,%0" : "=m"((q)[k]) : "r"(x86_ld32_(X86_MEMB, (uint32_t)(a))))
+#define FQ_LD(q, k, a) __asm__("stw %1,%0" : "=m"((q)[k]) : "r"(x86_ld32_(X86_MEMB, (x86_ea)(a))))
 #define FQ_END(q) __asm__ volatile("" : "+m"(q))   /* the scheduler would pair each store with its load again */
 #else
 #define FQ_END(q) ((void)0)
-#define FQ_LD(q, k, a) ((q)[k] = x86_ld32_(X86_MEMB, (uint32_t)(a)))
+#define FQ_LD(q, k, a) ((q)[k] = x86_ld32_(X86_MEMB, (x86_ea)(a)))
 #endif
 static inline float x86_fq_(const uint32_t *q) { float f; memcpy(&f, q, 4); return f; }
 #define FQ(q, k) x86_fq_(&(q)[k])
+/* The reverse for float stores (float_store_batches): SQ_PUT keeps the value in slot k where the store
+ * stands, SQ_GET writes it to its guest address when the group is issued. */
+#ifdef __PPU__
+#define SQ_PUT(q, k, v) __asm__("stfs%U0%X0 %1,%0" : "=m"((q)[k]) : "f"((float)(v)))
+#define SQ_END(q) __asm__ volatile("" : "+m"(q))
+#else
+static inline void x86_sq_(uint32_t *q, float f) { memcpy(q, &f, 4); }
+#define SQ_PUT(q, k, v) x86_sq_(&(q)[k], (float)(v))
+#define SQ_END(q) ((void)0)
+#endif
+#define SQ_GET(q, k, a) ST32(a, (q)[k])
 /* a stack slot kept in a C local (the lifter's frame_slots) */
 #define SL_LD(s) (s)
 #define SL_ST(s, v) ((s) = (uint32_t)(v))
 #define SLF_LD(s) (s)
 #define SLF_ST(s, v) ((s) = (float)(v))
-#define LDF64(a) x86_ldf64_(X86_MEMB, (uint32_t)(a))
-#define STF32(a, f) x86_stf32_(X86_MEMB, (uint32_t)(a), (float)(f))
-#define STF64(a, f) x86_stf64_(X86_MEMB, (uint32_t)(a), (double)(f))
+#define LDF64(a) x86_ldf64_(X86_MEMB, (x86_ea)(a))
+#define STF32(a, f) x86_stf32_(X86_MEMB, (x86_ea)(a), (float)(f))
+#define STF64(a, f) x86_stf64_(X86_MEMB, (x86_ea)(a), (double)(f))
 
 static inline void PUSH32(Cpu *c, uint32_t v) { ESP -= 4; ST32(ESP, v); }
 static inline uint32_t POP32(Cpu *c) { uint32_t v = LD32(ESP); ESP += 4; return v; }
@@ -412,27 +461,45 @@ static inline uint64_t mmx_psllq(uint64_t a, uint32_t n) { return n > 63 ? 0 : a
 #define X86_RELOAD() (X86_RELOADR(), X86_RELOAD_FLAGS())
 #define X86_CALL(e) do { X86_SPILL(); e; X86_RELOAD(); } while (0)
 #define X86_CALLM(s, r, rs, rr, e) do { X86_SPILLRM(rs); X86_SPILLF(s); e; X86_RELOADRM(rr); X86_RELOADF(r); } while (0)
-#define X86_TAILM(s, rs, e) do { X86_SPILLRM(rs); X86_SPILLF(s); e; if (x86_prof_on) x86_prof_ret(c); return; } while (0)
+/* Calls between translated functions (tools/lifter/emit.py, rcall): the guest registers a function reads
+ * are its C arguments and EAX is its result, so they stay in host registers. s: flags the callee
+ * reads; r: flags read after it; rr: registers it leaves in the Cpu; add: ESP's change where it is
+ * known (0: ESP comes back in the Cpu too); asg: "r_eax =" when EAX is read after the call. */
+#define X86_CALLR(s, r, rr, add, asg, e) do { X86_SPILLF(s); asg e; r_esp += (add); X86_RELOADRM(rr); X86_RELOADF(r); } while (0)
+/* a jump into another function: post: registers this function must leave in the Cpu that the other
+ * keeps; add, known: the other's ESP change; mine: this function's callers know its ESP */
+#define X86_TAILR(s, post, add, known, mine, e) do { uint32_t x86_a_; X86_SPILLF(s); x86_a_ = e; \
+    if ((known) && !(mine)) c->r[4] = r_esp + (add); X86_SPILLRM(post); X86_PROF_RET(); return x86_a_; } while (0)
+#if defined(__PPU__) && !defined(X86_PROF_BUILD)
+#define X86_PROF_RET() ((void)0)        /* the profiler needs a build of its own there (tools/ps3/build_ps3.py --prof) */
+#else
+#define X86_PROF_RET() do { if (x86_prof_on) x86_prof_ret(c); } while (0)
+#endif
+#define X86_LOADR(m) \
+    uint8_t *const x86_m = x86_mem; \
+    uint8_t f_cf = ((m) & 1) ? c->cf : 0, f_pf = ((m) & 2) ? c->pf : 0, f_af = ((m) & 4) ? c->af : 0, \
+            f_zf = ((m) & 8) ? c->zf : 0, f_sf = ((m) & 16) ? c->sf : 0, f_of = ((m) & 32) ? c->of : 0
 #define X86_FLAGCALL(e) ({ uint32_t x86_r_; X86_SPILL_FLAGS(); x86_r_ = (uint32_t)(e); X86_RELOAD_FLAGS(); x86_r_; })
 #define X86_RET() do { X86_SPILL(); if (x86_prof_on) x86_prof_ret(c); return; } while (0)
 /* p: the registers this function gives back unchanged (tools/lifter/preserve.py); callers keep
  * their own copies of those across the call. The PC check build (X86_CHECK_PRESERVE) verifies it. */
 #ifdef X86_CHECK_PRESERVE
 void x86_preserve_fail(Cpu *c, uint32_t mask);
-#define X86_RETM(m, rm, p) do { uint32_t x86_bad_ = 0; \
+#define X86_RETR(m, rm, p, add) do { uint32_t x86_bad_ = 0; \
+    if ((add) && r_esp != x86_e[4] + (add)) x86_bad_ |= 16; \
     if (((p) & 1) && r_eax != x86_e[0]) x86_bad_ |= 1; if (((p) & 2) && r_ecx != x86_e[1]) x86_bad_ |= 2; \
     if (((p) & 4) && r_edx != x86_e[2]) x86_bad_ |= 4; if (((p) & 8) && r_ebx != x86_e[3]) x86_bad_ |= 8; \
     if (((p) & 32) && r_ebp != x86_e[5]) x86_bad_ |= 32; if (((p) & 64) && r_esi != x86_e[6]) x86_bad_ |= 64; \
     if (((p) & 128) && r_edi != x86_e[7]) x86_bad_ |= 128; \
     if (x86_bad_) x86_preserve_fail(c, x86_bad_); \
-    X86_SPILLRM(rm); X86_SPILLF(m); if (x86_prof_on) x86_prof_ret(c); return; } while (0)
+    X86_SPILLRM(rm); X86_SPILLF(m); X86_PROF_RET(); return r_eax; } while (0)
 #define X86_ENTRY_COPY() const uint32_t x86_e[8] = { r_eax, r_ecx, r_edx, r_ebx, r_esp, r_ebp, r_esi, r_edi }
 #else
-#define X86_RETM(m, rm, p) do { X86_SPILLRM(rm); X86_SPILLF(m); if (x86_prof_on) x86_prof_ret(c); return; } while (0)
+#define X86_RETR(m, rm, p, add) do { X86_SPILLRM(rm); X86_SPILLF(m); X86_PROF_RET(); return r_eax; } while (0)
 #define X86_ENTRY_COPY() (void)0
 #endif
 #undef TRAP
-#define TRAP(addr, what) do { X86_SPILL(); x86_trap(c, (addr), (what)); return; } while (0)
+#define TRAP(addr, what) do { X86_SPILL(); x86_trap(c, (addr), (what)); return 0; } while (0)
 #define PUSH32(c, v) do { uint32_t x86_v_ = (v); r_esp -= 4u; ST32(r_esp, x86_v_); } while (0)
 #define POP32(c) (r_esp += 4u, LD32(r_esp - 4u))
 #define X87_SW_AT(d) ((uint16_t)((c->fsw & 0x4700) | (((x87_b + (uint32_t)(d)) & 7u) << 11)))   /* fnstsw in a block (emit.py) */
@@ -446,4 +513,26 @@ void x86_preserve_fail(Cpu *c, uint32_t mask);
 #ifdef __cplusplus
 }
 #endif
+/* Whole loops of translated routines, native_fast.c; 0: run it as translated. */
+int x86_xform_loop(uint32_t a, uint32_t b, uint32_t g, uint32_t src, uint32_t dst, uint32_t step, uint32_t last);
+int x86_pick_loop(uint32_t bp, uint32_t col, uint32_t idx, uint32_t cols, uint32_t verts);
+int x86_blend_loop(uint32_t sp, uint32_t from, uint32_t to, uint32_t out, uint32_t n);
+/* -DHOTSTAT (PS3): time-base ticks, calls and units of each fast loop, logged every 100 frames (gfx_ps3.c) */
+#if defined(HOTSTAT) && defined(__PPU__)
+enum { HS_XFORM, HS_PICK, HS_BLEND, HS_LIGHT, HS_PLANE, HS_TRIS, HS_TRICOPY, HS_TRANSFORM, HS_CLIP, HS_DRAWTRIS, HS_MAT, HS_FLUSH, HS_G_ROOM, HS_G_SCALE, HS_G_STATE, HS_G_TEX, HS_G_CONST, HS_G_DRAW, HS_N };
+extern uint64_t x86_hs[HS_N][3];
+typedef struct { uint64_t t; int k; } HsT;
+static inline uint64_t hs_tb(void) { uint64_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }
+static inline void hs_end(HsT *h) { x86_hs[h->k][0] += hs_tb() - h->t; x86_hs[h->k][1]++; }
+#define HOT(k, units) HsT hs_ __attribute__((cleanup(hs_end))) = {hs_tb(), (k)}; x86_hs[k][2] += (units)
+#define HOT_LAP(k, t) do { uint64_t n_ = hs_tb(); x86_hs[k][0] += n_ - (t); x86_hs[k][1]++; x86_hs[k][2]++; (t) = n_; } while (0)
+#else
+#define HOT_LAP(k, t) ((void)0)
+#define HOT(k, units) ((void)0)
+#endif
+int x86_light_loop(uint32_t bp);
+int x86_tris_loop(uint32_t bp, int wide);
+int x86_tricopy_loop(uint32_t bp, uint32_t src, uint32_t dst, uint32_t n, int pairs);
+int x86_plane_loop(uint32_t plane, uint32_t mark, uint32_t eye, uint32_t count, uint32_t step, uint32_t any);
+
 #endif

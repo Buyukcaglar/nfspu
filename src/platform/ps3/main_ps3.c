@@ -1,6 +1,7 @@
 /* PS3 entry point. Game files live in USRDIR/GAME, the log and saves in USRDIR/USER. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/file.h>
 #include <sys/process.h>
 #include <sys/stat.h>
@@ -65,7 +66,7 @@ int main(void) {
         g_log_api = stat(APP_DIR "/USER/trace", &st) == 0;
         g_log_net = stat(APP_DIR "/USER/nettrace", &st) == 0;
         if (stat(APP_DIR "/USER/prof", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/prof"); rt_prof_start(); }
-        if (stat(APP_DIR "/USER/parsound", &st) == 0) rt_par_sound = 1;   /* the sound mixer beside the game thread (native.c, sched.c), kept until removed */
+        { extern int rt_pcs_on; if (stat(APP_DIR "/USER/pcs", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/pcs"); rt_pcs_on = 1; } }
         if (stat(APP_DIR "/USER/smt_burn", &st) == 0) { extern int gfx_smt_burn; sysLv2FsUnlink(APP_DIR "/USER/smt_burn"); gfx_smt_burn = 1; }   /* gfx_ps3.c */
         if (stat(APP_DIR "/USER/carlog", &st) == 0) {   /* autopilot.h, one-shot; a number in the file: the long frame's ms */
             extern int autopilot_carlog_on; extern uint32_t autopilot_hitch_ms;
@@ -84,7 +85,13 @@ int main(void) {
                                                       * the file may give how often guest memory is hashed (frames) */
             FILE *f = fopen(APP_DIR "/USER/det", "r");
             int every = 0;
-            if (f) { if (fscanf(f, "%d", &every) != 1) every = 0; fclose(f); }
+            if (f) {
+                char w[8] = "";
+                extern int rt_det_by_frame;
+                if (fscanf(f, "%d %7s", &every, w) < 1) every = 0;
+                rt_det_by_frame = !strcmp(w, "frames");
+                fclose(f);
+            }
             sysLv2FsUnlink(APP_DIR "/USER/det");
             rt_det_hash_every = every > 0 ? (uint32_t)every : 60u;
             rt_det_start();
@@ -103,6 +110,8 @@ int main(void) {
                 if (f) { char b[16] = ""; size_t n = fread(b, 1, sizeof b - 1, f); b[n] = 0; fclose(f); sysLv2FsUnlink(APP_DIR "/USER/drawlog"); thrash_drawlog_s = atoi(b); }
             }
         }
+        { extern int rt_no_mix; if (stat(APP_DIR "/USER/nomix", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/nomix"); rt_no_mix = 1; } }   /* one-shot: native.c */
+        { extern int gfx_gpu_hold; if (stat(APP_DIR "/USER/gpuhold", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/gpuhold"); gfx_gpu_hold = 1; } }   /* one-shot: gfx_ps3.c */
         {   /* USER/vjob: the driver's vertex jobs on the SPUs (spu_vjob.c), one-shot while measured */
             extern int ps3_vjob_start(void);
             if (stat(APP_DIR "/USER/vjob", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/vjob"); ps3_vjob_start(); }
@@ -135,7 +144,14 @@ int main(void) {
     }
     g_arena_size = 112u * 1024u * 1024u;
     snprintf(g_user_root, sizeof g_user_root, "%s", APP_DIR "/USER");   /* saves survive a reinstall */
+    rt_par_sound = rt_cfg_int("parsound", 1) != 0;      /* the sound mixer beside the game thread (native.c, sched.c) */
+    rt_log("sound mixed beside the game: %s", rt_par_sound ? "on" : "off");
+    { int us = rt_cfg_int("slice_us", 4000); if (us >= 500 && us <= 10000) rt_slice_us = (uint32_t)us; }     /* a guest thread's turn (sched.c); 4 ms measured 0.4 fps faster than 1 ms */
+    rt_log("a thread's turn: %u us", (unsigned)rt_slice_us);
     sysUtilRegisterCallback(0, on_sysutil, NULL);
+#ifndef X86_PROF_BUILD
+    { void plat_pacer_start(void); plat_pacer_start(); }
+#endif
     if (plat_thread_start(game_thread, NULL, 0x200000)) {   /* lifted calls nest on the host stack */
         rt_log("cannot start the game thread");
         return 1;

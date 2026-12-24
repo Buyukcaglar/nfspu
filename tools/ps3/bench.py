@@ -18,6 +18,8 @@ Explicit and reversible:
   at fixed points, the pad ignored, silent; every run renders the same frames, so --shot-frame
   captures of two builds or settings must be identical; its frame times are virtual and the manifest
   marks such runs unusable as measurements).
+  `detframes` is `det` with a clock that moves by frames, not by calls: for two builds whose code makes
+  different numbers of calls (natives against the code they stand for).
   Every file the run creates, changes or removes on the console (flag files, keys.txt, EBOOT.BIN with
   --other-eboot, the log, frames.csv) is saved first and put back afterwards, also when the run fails
   or is interrupted. Saves and config.dat are read, never written. port.txt is written only with
@@ -43,9 +45,11 @@ sys.path.insert(0, os.path.dirname(__file__))
 import console  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-FLAGS = ('fixclock', 'det', 'worker', 'vjob', 'ab', 'prof', 'time', 'trace', 'smt_burn')   # main_ps3.c
+FLAGS = ('fixclock', 'det', 'worker', 'vjob', 'ab', 'gpuhold', 'nomix', 'prof', 'pcs', 'time', 'trace', 'smt_burn')   # main_ps3.c
 CONFIG = console.USER + '/fedata/config/config.dat'
 PORT = console.USER + '/port.txt'
+CIRCLE = 0x101                                          # the key script's code for it (keyq.h: 0x100 + the pad button)
+START = 130                                             # seconds from launch to the autopilot (console.SCRIPTS 'bench')
 ABSENT = object()                                       # one_run: remove port.txt
 
 
@@ -101,10 +105,10 @@ def one_run(out, name, secs, clock, flags, eboot, shot, nframes=0, manifest=None
     for f in FLAGS:
         if f == 'ab' and 'ab' in flags:
             continue
-        want = f in flags or (f == 'fixclock' and clock == 'fixed') or (f == 'det' and clock == 'det')
+        want = f in flags or (f == 'fixclock' and clock == 'fixed') or (f == 'det' and clock[:3] == 'det')
         have = console.get(console.USER + '/' + f) is not None
-        if want and not have:
-            console.put(console.USER + '/' + f, b'60' if f == 'det' else b'1')   # det: hash guest memory every 60 frames
+        if want and (not have or f == 'time'):
+            console.put(console.USER + '/' + f, (b'60 frames' if clock == 'detframes' else b'60') if f == 'det' else os.environ['NFS5_BENCH_TIME'].encode() if f == 'time' else b'1')   # det: hash guest memory every 60 frames; time: the functions to time (core.c)
         elif have and not want:
             console.delete(console.USER + '/' + f)
     if eboot is not None:
@@ -114,8 +118,13 @@ def one_run(out, name, secs, clock, flags, eboot, shot, nframes=0, manifest=None
     else:
         console.delete(console.USER + '/benchframes')
     console.delete(console.USER + '/frames.csv')
+    console.delete(console.USER + '/prof.csv')
     console.delete(console.USER + '/nfspu.log')
-    keys = console.SCRIPTS['race'] + ',70:206+%d' % secs
+    keys = console.SCRIPTS['bench'].rsplit(',', 1)[0] + ',%d:206+%d' % (START, secs)
+    for i in range(int(os.environ.get('NFS5_BENCH_VIEW') or 0)):      # --view: the camera button (circle), in the race before the autopilot
+        keys += ',%g:%x' % (START - 8 + i, CIRCLE)
+    if clock == 'detframes':                             # that clock steps to the next 20 s after each loading
+        keys = console._pointer(84, [(0, 0.5, 0.835), (20, 0.36, 0.115), (40, 0.5, 0.55), (80, 0.55, 0.975)]) + ',205:206+%d' % secs
     console.put(console.USER + '/keys.txt', keys.encode())
     started = False
     for _ in range(2):
@@ -134,9 +143,9 @@ def one_run(out, name, secs, clock, flags, eboot, shot, nframes=0, manifest=None
     if not started:
         raise RuntimeError('the title did not start')
     try:
-        deadline = t0 + 70 + secs + 45
+        deadline = t0 + START + secs + (240 if 'prof' in flags or os.environ.get('NFS5_BENCH_SLOW') else 90 if clock != 'free' else 45)   # frames are longer than the clock counts
         if shot:
-            time.sleep(max(0.0, 70 + secs / 2 - (time.time() - t0)))
+            time.sleep(max(0.0, START + secs / 2 - (time.time() - t0)))
             os.environ['NFS5_FULLSHOT'] = '1'
             try:
                 console.gameshot(os.path.join(out, name + '_full.bmp'))
@@ -144,7 +153,7 @@ def one_run(out, name, secs, clock, flags, eboot, shot, nframes=0, manifest=None
                 print('  ' + str(e))
         while time.time() < deadline:                      # until the records are written (the autopilot's end)
             time.sleep(5)
-            if console.get(console.USER + '/frames.csv') and (nframes or time.time() - t0 > 70 + secs + 3):
+            if console.get(console.USER + '/frames.csv') and (nframes or time.time() - t0 > START + secs + 3):
                 break
             if not console.in_game():
                 break
@@ -160,10 +169,14 @@ def one_run(out, name, secs, clock, flags, eboot, shot, nframes=0, manifest=None
         console.delete(console.USER + '/shot')
     log = console.get(console.USER + '/nfspu.log') or b''
     frames = console.get(console.USER + '/frames.csv')
+    prof = console.get(console.USER + '/prof.csv')
+    if prof:
+        open(os.path.join(out, name + '_prof.csv'), 'wb').write(prof)
+        console.delete(console.USER + '/prof.csv')
     logp = os.path.join(out, name + '.log')
     open(logp, 'wb').write(log)
     cmd = [sys.executable, '-I', os.path.join(ROOT, 'tools', 'bench_manifest.py'), '--platform', 'ps3', '--log', logp,
-           '--label', name, '--scenario', 'single race, autopilot %d s, frames %s, clock %s, flags %s%s' % (secs, nframes or 'by time', clock, ','.join(sorted(flags)) or 'none', ', capture run (not timed)' if shot else ''),
+           '--label', name, '--scenario', 'single race, autopilot %d s, frames %s, clock %s, view %s, flags %s%s' % (secs, nframes or 'by time', clock, os.environ.get('NFS5_BENCH_VIEW') or '0', ','.join(sorted(flags)) or 'none', ', capture run (not timed)' if shot else ''),
            '--out', os.path.join(out, name + '.json')]
     if manifest:
         cmd += ['--build-manifest', manifest]
@@ -186,7 +199,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--tag', required=True)
     ap.add_argument('--secs', type=int, default=60)
-    ap.add_argument('--clock', choices=('fixed', 'free', 'det'), required=True)
+    ap.add_argument('--clock', choices=('fixed', 'free', 'det', 'detframes'), required=True)
     ap.add_argument('--runs', type=int, default=1, help='runs per side')
     ap.add_argument('--frames', type=int, default=0, help='measure exactly this many race frames (USER/benchframes; at most 16384)')
     ap.add_argument('--flags', default='', help='USER flag files for the runs (%s)' % ', '.join(FLAGS))
@@ -198,7 +211,9 @@ def main():
     ap.add_argument('--port', action='append', default=[], help='KEY=VALUE in USER/port.txt for these runs (restored after)')
     ap.add_argument('--other-port', action='append', default=[], help='KEY=VALUE for side B only (paired; with no --other-eboot, B is the same EBOOT)')
     ap.add_argument('--shot-frame', type=int, default=0, help='save race frame N, full size, in every timed run (needs --clock det)')
+    ap.add_argument('--view', type=int, default=0, help='press the camera button this many times before the measurement (0: the bumper, the lightest view)')
     a = ap.parse_args()
+    os.environ['NFS5_BENCH_VIEW'] = str(a.view)
     flags = set(x for x in a.flags.split(',') if x)
     if flags - set(FLAGS):
         ap.error('unknown flags: %s' % ', '.join(sorted(flags - set(FLAGS))))
@@ -218,7 +233,7 @@ def main():
     port_b = with_port(with_port(base_port, a.port), a.other_port) if a.other_port else port_a
     if a.port or a.other_port:
         print('port.txt: %s: %s; %s: %s' % (a.label, ', '.join(a.port) or 'as on the console', a.other_label, ', '.join(a.port + a.other_port) or 'as on the console'))
-    if a.shot_frame and a.clock != 'det':
+    if a.shot_frame and a.clock[:3] != 'det':
         ap.error('--shot-frame needs --clock det (the same frames in every run)')
     other = None
     if a.other_eboot:
@@ -254,7 +269,7 @@ def main():
             pass
         bad = keep.restore()
         print('console files restored' + (' EXCEPT ' + ', '.join(bad) if bad else ''))
-    summary = {'tag': a.tag, 'clock': a.clock, 'secs': a.secs, 'flags': sorted(flags), 'port': a.port, 'other_port': a.other_port,
+    summary = {'tag': a.tag, 'view': a.view, 'clock': a.clock, 'secs': a.secs, 'flags': sorted(flags), 'port': a.port, 'other_port': a.other_port,
                'shot_frame': a.shot_frame, 'failed': failed, 'restore_problems': bad, 'runs': []}
     for label, path in results:
         if not os.path.exists(path):
