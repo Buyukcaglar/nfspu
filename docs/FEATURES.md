@@ -1,6 +1,6 @@
 # Features
 
-What the port does on each platform, as of v1.0.2. The game program is Verok's patch v1.0.6, so
+What the port does on each platform, as of v1.0.3. The game program is Verok's patch v1.0.6, so
 everything the patch brings to the game (widescreen, its fixes) is Verok's work and comes with it.
 
 ## Picture

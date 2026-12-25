@@ -64,6 +64,10 @@ typedef struct WheelFx {
     /* the game's jolt (a constant force with no sideways direction): a short knock until this time */
     float knock;
     uint32_t knock_until;               /* plat_ticks_ms() */
+    /* a constant force with a sideways direction (NFS5's crashes: 77 or 282 degrees): a push along the
+     * steering axis, + to the right, until this time */
+    float push;
+    uint32_t push_until;
 } WheelFx;
 /* PC: the name of joystick pad 0 / 1 (the wheel's or controller's own), NULL for the default */
 const char *input_pad_name(int pad);

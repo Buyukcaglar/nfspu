@@ -292,6 +292,10 @@ static uint32_t pov_value(const Dev *d) {
 }
 
 static struct { float u, v; int moved; int32_t wheel; uint32_t buttons; int fresh; } g_mouse;
+/* The host's button changes on their way to the menus, as the buttons held after each. A read by the
+ * game's DirectInput mouse takes them from the host too, and one taken there never became a message:
+ * the Controllers page, which reads its devices all the time, then missed some clicks (#7). */
+static struct { uint8_t held[16]; unsigned head, n; } g_mouse_msgs;
 static int32_t mouse_move(Dev *d, int axis);
 static uint32_t obj_value(Dev *d, int i) {
     Obj o = obj_of(d->kind, i);
@@ -401,7 +405,10 @@ static void field_seen(uint32_t self, int open) {
 static void field_draw(Cpu *c) { field_seen(ECX, (LD32(ECX + FIELD_FLAGS) & FIELD_ACTIVE) != 0); x86_icall(c, 0x4CC950u); }
 static void field_draw_chat(Cpu *c) { field_seen(ECX, (LD32(ECX + FIELD_FLAGS) & FIELD_ACTIVE) != 0); x86_icall(c, 0x4C33C0u); }
 static void setup_draw(Cpu *c) {
-    if (LD32(ECX + FIELD_FLAGS) & FIELD_ACTIVE) { g_remap_ms = plat_ticks_ms(); g_remap_seen = 1; }
+    if (LD32(ECX + FIELD_FLAGS) & FIELD_ACTIVE) {
+        if (!remap_waiting()) rt_log("input: waiting for a new control");
+        g_remap_ms = plat_ticks_ms(); g_remap_seen = 1;
+    }
     x86_icall(c, 0x51C670u);
 }
 static void entry_draw(Cpu *c) { if (LD32(ESP) == REPLAY_SAVE_DRAWS) field_seen(ECX, 1); x86_icall(c, 0x430D80u); }
@@ -594,12 +601,18 @@ float hud_pointer_scale(void);          /* native.c */
 static void pump_mouse_msgs(void) {
     static const uint16_t MSG[3][2] = {{0x202, 0x201}, {0x205, 0x204}, {0x208, 0x207}};   /* WM_*BUTTONUP, DOWN */
     static uint32_t pos;
-    uint32_t was = g_mouse.buttons, keys, i;
-    if (LD32(MOUSE_MODE) != 4) return;
+    static uint32_t was;                /* as the messages so far say */
+    uint32_t held, keys, i;
+    if (LD32(MOUSE_MODE) != 4) { was = g_mouse.buttons; g_mouse_msgs.n = 0; return; }
     g_mouse.fresh = 0;
     mouse_sample();
     pad_pointer();
-    keys = (g_mouse.buttons & 3) | (g_mouse.buttons & 4) << 2;      /* MK_LBUTTON, MK_RBUTTON, MK_MBUTTON */
+    held = g_mouse.buttons;
+    if (g_mouse_msgs.n) {               /* one change at a time, as they came; then the pad's */
+        held = g_mouse_msgs.held[g_mouse_msgs.head++ & 15];
+        g_mouse_msgs.n--;
+    }
+    keys = (held & 3) | (held & 4) << 2;      /* MK_LBUTTON, MK_RBUTTON, MK_MBUTTON */
     if (g_mouse.moved) {
         float x = g_mouse.u * (float)(int32_t)LD32(WIN_MOUSE_MAX_X), y = g_mouse.v * (float)(int32_t)LD32(WIN_MOUSE_MAX_Y);
         g_mouse.moved = 0;
@@ -608,7 +621,8 @@ static void pump_mouse_msgs(void) {
         win_post_mouse(0x200, keys, pos);
     }
     for (i = 0; i < 3; i++)
-        if ((was ^ g_mouse.buttons) >> i & 1) win_post_mouse(MSG[i][g_mouse.buttons >> i & 1], keys, pos);
+        if ((was ^ held) >> i & 1) win_post_mouse(MSG[i][held >> i & 1], keys, pos);
+    was = held;
     if (g_mouse.wheel) { win_post_mouse(0x20A, keys | (uint32_t)g_mouse.wheel << 16, pos); g_mouse.wheel = 0; }
 }
 static void mouse_sample(void) {
@@ -619,6 +633,7 @@ static void mouse_sample(void) {
     if (!g_mouse.fresh && input_mouse_button(&b, &down)) {
         if (down) g_mouse.buttons |= 1u << b; else g_mouse.buttons &= ~(1u << b);
         g_mouse.fresh = 1;
+        if (g_mouse_msgs.n < 16) g_mouse_msgs.held[(g_mouse_msgs.head + g_mouse_msgs.n++) & 15] = (uint8_t)g_mouse.buttons;
     }
 }
 
@@ -668,9 +683,11 @@ typedef struct Effect {
     uint32_t start, duration_ms, iterations, gain;
     float magnitude;                    /* 0..1 */
     uint32_t period_us;
-    int pad;                            /* the pad of the device that made it */
+    int pad, dev;                       /* the pad of the device that made it, and its place in g_devs */
     uint32_t guid1;                     /* the effect GUID's first word: 13541c2x, x = 0 constant, 2 square,
                                          * 3 sine, 7 spring ... */
+    float side;                         /* a polar direction's share along the steering axis: the sine of where the
+                                         * force comes from, 1 = from the right (it pushes to the left) */
     int32_t cond[6];                    /* condition effects, the first (steering) axis: offset, positive and
                                          * negative coefficient, positive and negative saturation, dead band */
 } Effect;
@@ -826,12 +843,28 @@ static void wheel_out(float devgain) {
             }
         } else if ((e->kind == 0 || e->kind == 1) && m > 0) {
             uint32_t end = e->start + (e->duration_ms == 0xFFFFFFFFu ? 100000u : e->duration_ms);
+            if (fabsf(e->side) >= 0.25f) {     /* sideways: a push */
+                if (m > fabsf(f.push)) { f.push = -e->side * m; f.push_until = end; }
+                continue;
+            }
             if (m > f.knock) f.knock = m;
             if ((int32_t)(end - f.knock_until) > 0 || !f.knock_until) f.knock_until = end;
         }
     }
+    if (rt_race_display && f.spring) {   /* the game's force feedback page, for the log */
+        static uint32_t seen[5];
+        uint32_t g[5] = {(uint32_t)(devgain * 100 + 0.5f)};
+        for (i = 0; i < MAX_EFFECTS; i++) {
+            int k = g_eff[i].guid1 == 0x13541C22u ? 1 : g_eff[i].guid1 == 0x13541C20u ? 2 : g_eff[i].guid1 == 0x13541C23u ? 3 : 4;
+            if (g_eff[i].used && g_eff[i].pad == 0) g[k] = g_eff[i].gain / 100;
+        }
+        if (memcmp(seen, g, sizeof g)) {
+            memcpy(seen, g, sizeof g);
+            rt_log("input: the game's force levels: stick volume %u%%, road effects %u%%, collision %u%%, engine %u%%, road grip %u%%", g[0], g[1], g[2], g[3], g[4]);
+        }
+    }
     /* forces only in a race: outside it the game leaves its effects as they were */
-    f.on = rt_race_display && (f.spring || f.wave[0].on || f.knock > 0);
+    f.on = rt_race_display && (f.spring || f.wave[0].on || f.knock > 0 || f.push != 0);
     if (have_last && !memcmp(&f, &last, sizeof f)) return;
     last = f; have_last = 1;
     input_wheel_fx(&f);
@@ -854,6 +887,7 @@ float wheelfx_force(const WheelFx *fx, float pos, uint32_t now) {
     }
     if (fx->knock > 0 && (int32_t)(fx->knock_until - now) > 0)
         f += (now % 50u) < 25u ? fx->knock * 0.8f : -fx->knock * 0.8f;   /* a 20 Hz knock */
+    if (fx->push != 0 && (int32_t)(fx->push_until - now) > 0) f += fx->push;
     f *= fx->gain;
     return f < -1 ? -1 : f > 1 ? 1 : f;
 }
@@ -862,7 +896,7 @@ static void update_rumble(void) {
     float large[2] = {0, 0}, small[2] = {0, 0}, gain[2] = {1.0f, 1.0f};
     uint32_t now = plat_ticks_ms();
     int i;
-    for (i = 0; i < g_ndevs; i++) if (g_devs[i].kind == DEV_PAD) gain[g_devs[i].pad] = g_devs[i].ffgain / 10000.0f;
+    for (i = 0; i < g_ndevs; i++) if (g_devs[i].kind == DEV_PAD && g_devs[i].refs) gain[g_devs[i].pad] = g_devs[i].ffgain / 10000.0f;
     for (i = 0; i < MAX_EFFECTS; i++) {
         Effect *e = &g_eff[i];
         float m;
@@ -916,6 +950,8 @@ static void read_effect(Effect *e, uint32_t p, uint32_t flags) {
     if (!p) return;
     if (flags & 0x01) e->duration_ms = LD32(p + 8) == 0xFFFFFFFFu ? 0xFFFFFFFFu : LD32(p + 8) / 1000u;
     if (flags & 0x04) e->gain = LD32(p + 16);
+    if ((flags & 0x40) && LD32(p + 28) >= 2 && LD32(p + 36))    /* DIEP_DIRECTION; DIEFF_POLAR: 1/100 degrees */
+        e->side = LD32(p + 4) & 0x20 ? sinf((float)(int32_t)LD32(LD32(p + 36)) / 100.0f * 0.0174532925f) : 0;
     if (flags & 0x100) {
         cb = LD32(p + 44); tsp = LD32(p + 48);
         if (tsp && cb >= 4) {
@@ -991,7 +1027,13 @@ API(dev_AddRef) { Dev *d = dev_of(ARG(0)); RET(1, d ? (uint32_t)++d->refs : 0); 
 API(dev_Release) {
     Dev *d = dev_of(ARG(0));
     if (d && d->refs > 0) d->refs--;
-    if (d && !d->refs) d->acquired = 0;
+    if (d && !d->refs) {                /* gone: its effects with it, and di_CreateDevice may use its place */
+        int i, n = (int)(d - g_devs);
+        d->acquired = 0;
+        for (i = 0; i < MAX_EFFECTS; i++)
+            if (g_eff[i].used && g_eff[i].dev == n) g_eff[i].used = g_eff[i].playing = 0;
+        update_rumble();
+    }
     RET(1, d ? (uint32_t)d->refs : 0);
 }
 API(dev_GetCapabilities) {
@@ -1240,6 +1282,7 @@ API(dev_CreateEffect) {
     ST32(g, g_vt_eff); ST32(g + 4, (uint32_t)i + 1);
     g_eff[i].guest = g;
     g_eff[i].pad = d->pad;
+    g_eff[i].dev = (int)(d - g_devs);
     g_eff[i].guid1 = LD32(guid);
     if (fflog()) rt_log("ff: CreateEffect #%d guid %08x", i, LD32(guid));
     fflog_params("Create", i, params, 0xFFFFFFFFu);
@@ -1292,7 +1335,7 @@ API(di_AddRef) { RET(1, 2); }
 API(di_Release) { RET(1, 1); }
 API(di_CreateDevice) {
     uint32_t guid = ARG(1), out = ARG(2), g;
-    int kind, pad = 0;
+    int kind, pad = 0, n;
     Dev *d;
     if (is_guid(guid, &G_PadInstance2)) { kind = DEV_PAD; pad = 1; }
     else if (is_guid(guid, &G_SysKeyboard)) kind = DEV_KEYBOARD;
@@ -1302,8 +1345,17 @@ API(di_CreateDevice) {
         API_TRACE("dinput: CreateDevice(%08x-...) not available", guid ? LD32(guid) : 0);
         RET(4, DIERR_DEVICENOTREG);
     }
-    if (g_ndevs == MAX_DEVS) RET(4, DIERR_INVALIDPARAM);
-    d = &g_devs[g_ndevs++];
+    /* The game releases all its devices and makes them again whenever it enters or leaves a race: a
+     * released one's place is used again. Without that the places ran out at the third time, and the
+     * wheel or controller was missing from the Controllers page after a race (#7). */
+    for (n = 0; n < g_ndevs && g_devs[n].refs; n++) ;
+    if (n == MAX_DEVS) {
+        rt_log("dinput: CreateDevice: all %d devices are in use", MAX_DEVS);
+        RET(4, DIERR_INVALIDPARAM);
+    }
+    if (n == g_ndevs) g_ndevs++;
+    d = &g_devs[n];
+    g = d->guest;
     memset(d, 0, sizeof *d);
     d->kind = kind;
     d->pad = pad;
@@ -1313,8 +1365,8 @@ API(di_CreateDevice) {
         int a;
         for (a = 0; a < PAD_AXES; a++) { d->rmin[a] = 0; d->rmax[a] = 65535; d->sat[a] = 10000; }
     }
-    g = galloc(16);
-    ST32(g, g_vt_dev); ST32(g + 4, (uint32_t)g_ndevs);
+    if (!g) g = galloc(16);
+    ST32(g, g_vt_dev); ST32(g + 4, (uint32_t)n + 1);
     d->guest = g;
     ST32(out, g);
     API_TRACE("dinput: CreateDevice(%s) -> %08x", kind == DEV_PAD ? (pad ? "pad 2" : "pad") : kind == DEV_MOUSE ? "mouse" : "keyboard", g);

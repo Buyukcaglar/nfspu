@@ -1,6 +1,6 @@
 """Makes the release files of a version: no game data in any of them.
 
-usage: python -I tools/release.py [--version 1.0.2] [--no-build]
+usage: python -I tools/release.py [--version 1.0.3] [--no-build]
 
   NFSPU-v<ver>-Windows-x64.zip            NFSPU/ nfspu.exe + its DLLs, README.txt, LICENSE.txt, NOTICE.md,
                                           THIRD_PARTY_NOTICES.md, LICENSES/, recomplauncher.json
@@ -121,7 +121,7 @@ def vita(ver, out, build):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--version', default='1.0.2')
+    ap.add_argument('--version', default='1.0.3')
     ap.add_argument('--no-build', action='store_true', help='package the builds that are there')
     a = ap.parse_args()
     out = os.path.join(WORK, 'release', 'v' + a.version)

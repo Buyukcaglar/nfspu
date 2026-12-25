@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.3 — 2026-12-25
+
+- All platforms: a wheel or controller no longer disappears from the Controllers menu after a race (#7).
+- Windows: mouse clicks in the menus are no longer lost, so changing a control takes one click (#7).
+- Wheels on Windows and PS3: a hit from the side pushes the wheel instead of shaking it (#7; not tried on a
+  real wheel).
+- The log shows the game's force feedback levels and, on Windows, the forces a wheel refuses.
+
+Notes: [docs/RELEASE_NOTES_v1.0.3.md](docs/RELEASE_NOTES_v1.0.3.md).
+
 ## v1.0.2 — 2026-12-25
 
 - PS3: races run at about 56-59 fps at 1920x1080 (before: about 25-35), depending on the camera view.

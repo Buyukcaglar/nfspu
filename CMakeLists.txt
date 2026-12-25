@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(nfspu VERSION 1.0.2 LANGUAGES C)      # the version: exe properties, About box, log
+project(nfspu VERSION 1.0.3 LANGUAGES C)      # the version: exe properties, About box, log
 # The PC build is the arithmetic reference: a multiply and an add are never fused into one operation
 # (the guest's x87 code has no such operation), whatever the host processor offers.
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
