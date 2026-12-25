@@ -1,7 +1,7 @@
-Need for Speed: Porsche Unleashed - native PlayStation 3 port, v1.0.2
+Need for Speed: Porsche Unleashed - native PlayStation 3 port, v1.0.3
 https://github.com/Buyukcaglar/nfspu
 
-NFSPU-v1.0.2-PS3-NFSPU0001-nodata.pkg is the program only. It is translated from Verok's unofficial
+NFSPU-v1.0.3-PS3-NFSPU0001-nodata.pkg is the program only. It is translated from Verok's unofficial
 patch v1.0.6 for the game; Verok is the patch's original author and owner (USRDIR/LICENSES/NOTICE.md).
 It contains none of the game's data and none of the patch's files: you need your own copy of Need for
 Speed: Porsche Unleashed / Porsche 2000 (a PC disc) and Verok's patch v1.0.6 (nfs5verok106.zip).

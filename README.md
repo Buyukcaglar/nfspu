@@ -20,6 +20,10 @@ Frames the port saved during races.
 
 ## Versions
 
+- **v1.0.3**, 2026-12-25: a wheel or controller stays in the Controllers menu after a race, no lost clicks in
+  the menus on Windows.
+  [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.3),
+  [notes](docs/RELEASE_NOTES_v1.0.3.md).
 - **v1.0.2**, 2026-12-25: PS3 races at about 56-59 fps (from 25-35), the consoles' system keyboard for player
   names, controller buttons bind in the Controllers menu, Logitech RS50 pedals again.
   [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.2),
@@ -69,9 +73,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFSPU-v1.0.2-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFSPU-v1.0.2-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFSPU-v1.0.2-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFSPU-v1.0.3-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFSPU-v1.0.3-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFSPU-v1.0.3-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 Every platform needs a **game folder**: the game's data with Verok's patch v1.0.6 unpacked over it.
 

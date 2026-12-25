@@ -1,4 +1,4 @@
-Need for Speed: Porsche Unleashed - native Windows port, v1.0.2
+Need for Speed: Porsche Unleashed - native Windows port, v1.0.3
 https://github.com/Buyukcaglar/nfspu
 
 This program is translated from Verok's unofficial patch v1.0.6 for the game. Verok is the patch's

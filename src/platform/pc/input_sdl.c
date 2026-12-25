@@ -54,8 +54,9 @@ static int g_wheel_cfg_gas, g_wheel_cfg_brake;   /* port.txt, else the controlle
 static float g_wheel_scale = 1.0f;      /* steering: axis value times this is the game's -1..1 */
 static int8_t g_wheel_map[32];          /* wheel button -> PAD_* bit, -1 none */
 static int8_t g_wheel_ext[32];          /* wheel button -> extra button 0..15 (InputPad.ext), -1 none */
-static int g_haptic_fx[4] = {-1, -1, -1, -1};   /* SDL effects: spring, two waves, knock */
-static int g_haptic_run[4];             /* running (not every device reports an effect's status) */
+#define N_FX 5
+static int g_haptic_fx[N_FX] = {-1, -1, -1, -1, -1};   /* SDL effects: spring, two waves, knock, push */
+static int g_haptic_run[N_FX];             /* running (not every device reports an effect's status) */
 static unsigned g_haptic_ok;            /* SDL_HapticQuery */
 static int g_haptic_emulate;            /* no spring: one constant force worked out at each poll */
 static WheelFx g_fx;
@@ -226,8 +227,8 @@ static void haptic_close(void) {         /* under g_m */
     int k;
     if (!g_haptic) return;
     SDL_HapticStopAll(g_haptic);
-    for (k = 0; k < 4; k++) if (g_haptic_fx[k] >= 0) SDL_HapticDestroyEffect(g_haptic, g_haptic_fx[k]);
-    for (k = 0; k < 4; k++) g_haptic_fx[k] = -1, g_haptic_run[k] = 0;
+    for (k = 0; k < N_FX; k++) if (g_haptic_fx[k] >= 0) SDL_HapticDestroyEffect(g_haptic, g_haptic_fx[k]);
+    for (k = 0; k < N_FX; k++) g_haptic_fx[k] = -1, g_haptic_run[k] = 0;
     SDL_HapticClose(g_haptic);
     g_haptic = NULL;
 }
@@ -355,6 +356,11 @@ static void wheel_open(int index) {      /* under g_m */
 /* ---- forces (under g_m) ---- */
 /* create, update, start or stop effect k; restart: start it again even if it runs (the knock, which
  * ends by itself after its time) */
+static SDL_HapticEffect g_haptic_last[N_FX];    /* as last sent */
+static void fx_failed(int k, const char *what) {        /* the first few only: it may fail at every frame */
+    static int n;
+    if (n < 20) { n++; rt_log("input: force effect %d, %s: %s", k, what, SDL_GetError()); }
+}
 static void fx_run(int k, SDL_HapticEffect *e, int on, int restart) {
     if (!on) {
         if (g_haptic_fx[k] >= 0 && g_haptic_run[k]) SDL_HapticStopEffect(g_haptic, g_haptic_fx[k]);
@@ -364,8 +370,15 @@ static void fx_run(int k, SDL_HapticEffect *e, int on, int restart) {
     if (g_haptic_fx[k] < 0) {
         g_haptic_fx[k] = SDL_HapticNewEffect(g_haptic, e);
         if (g_haptic_fx[k] < 0) { rt_log("input: force effect %d: %s", k, SDL_GetError()); return; }
-    } else SDL_HapticUpdateEffect(g_haptic, g_haptic_fx[k], e);
-    if (!g_haptic_run[k] || restart) { SDL_HapticRunEffect(g_haptic, g_haptic_fx[k], 1); g_haptic_run[k] = 1; }
+        g_haptic_last[k] = *e;
+    } else if (memcmp(e, &g_haptic_last[k], sizeof *e)) {     /* SDL sends an unchanged effect again in full */
+        if (SDL_HapticUpdateEffect(g_haptic, g_haptic_fx[k], e) < 0) fx_failed(k, "update");
+        g_haptic_last[k] = *e;
+    }
+    if (!g_haptic_run[k] || restart) {
+        if (SDL_HapticRunEffect(g_haptic, g_haptic_fx[k], 1) < 0) fx_failed(k, "start");
+        g_haptic_run[k] = 1;
+    }
 }
 
 static Sint16 s16(float v) { v *= 32767.0f; return (Sint16)(v > 32767 ? 32767 : v < -32767 ? -32767 : v); }
@@ -377,7 +390,7 @@ static void haptic_apply(void) {
     float g = f->gain < 0 ? -f->gain : f->gain;
     int inv = f->gain < 0, k;
     uint32_t now = plat_ticks_ms();      /* the clock of the knock's end (dinput.c) */
-    static uint32_t knock_was;
+    static uint32_t knock_was, knock_len, push_was, push_len;
     if (!g_haptic) return;
     if (g_haptic_emulate) {
         float pos = g_wheel ? SDL_JoystickGetAxis(g_wheel, g_wheel_steer) / 32768.0f : 0;
@@ -424,16 +437,30 @@ static void haptic_apply(void) {
     }
     {   /* the jolt: a 20 Hz knock for its time */
         int32_t left = (int32_t)(f->knock_until - now);
-        int on = f->on && f->knock > 0 && left > 0;
+        int on = f->on && f->knock > 0 && left > 0, again = f->knock_until != knock_was;
         memset(&e, 0, sizeof e);
         e.type = SDL_HAPTIC_SINE;
         e.periodic.direction.type = SDL_HAPTIC_CARTESIAN;
         e.periodic.direction.dir[0] = 1;
-        e.periodic.length = (Uint32)(on ? left : 1);
+        e.periodic.length = on && !again ? knock_len : (Uint32)(on ? left : 1);     /* only changes with a new jolt */
         e.periodic.period = 50;
         e.periodic.magnitude = s16(f->knock * 0.8f * g);
-        fx_run(3, &e, on, on && f->knock_until != knock_was);   /* a new jolt starts it again */
+        fx_run(3, &e, on, on && again); /* a new jolt starts it again */
+        knock_len = e.periodic.length;
         knock_was = on ? f->knock_until : 0;
+    }
+    {   /* the push of a crash: a constant force for its time */
+        int32_t left = (int32_t)(f->push_until - now);
+        int on = f->on && f->push != 0 && left > 0, again = f->push_until != push_was;
+        memset(&e, 0, sizeof e);
+        e.type = SDL_HAPTIC_CONSTANT;
+        e.constant.direction.type = SDL_HAPTIC_CARTESIAN;
+        e.constant.direction.dir[0] = -1;       /* as above: + pushes to the right */
+        e.constant.length = on && !again ? push_len : (Uint32)(on ? left : 1);
+        e.constant.level = s16(f->push * f->gain);
+        if (g_haptic_ok & SDL_HAPTIC_CONSTANT) fx_run(4, &e, on, on && again);
+        push_len = e.constant.length;
+        push_was = on ? f->push_until : 0;
     }
 }
 
@@ -441,7 +468,7 @@ int input_wheel(void) {
     int r;
     if (x86_det) return 0;
     SDL_LockMutex(g_m);
-    r = g_haptic != NULL;
+    r = g_haptic != NULL || (g_wheel && g_wheel_virtual && getenv("NFS5_FFLOG"));
     SDL_UnlockMutex(g_m);
     return r;
 }
@@ -449,6 +476,10 @@ int input_wheel(void) {
 void input_wheel_fx(const WheelFx *fx) {
     SDL_LockMutex(g_m);
     g_fx = *fx;
+    if (!g_haptic) rt_log("fx: on %d gain %.3f spring %d off %.2f coef %.3f %.3f waves %.3f/%u %.3f/%u knock %.3f push %.3f for %d ms",
+                          fx->on, (double)fx->gain, fx->spring, (double)fx->offset, (double)fx->pos_coef, (double)fx->neg_coef,
+                          (double)fx->wave[0].mag, fx->wave[0].period_us, (double)fx->wave[1].mag, fx->wave[1].period_us, (double)fx->knock,
+                          (double)fx->push, fx->push != 0 ? (int)(fx->push_until - plat_ticks_ms()) : 0);     /* the test wheel */
     if (g_haptic && !g_haptic_emulate) haptic_apply();
     SDL_UnlockMutex(g_m);
 }
