@@ -1031,3 +1031,58 @@ int native_0044a580(Cpu *c) {
     ESP += 16;
     return 1;
 }
+
+/* ---- small blocks of memory -----------------------------------------------------------------------------
+ * The game's containers get blocks of up to 256 bytes from lists by size (in steps of 8), a set of lists for
+ * each of two uses, each set under a lock: a lock's address, then from +0xC the lists' heads; a free block's
+ * next is at its +4. A menu page builds its controls from some 300,000 of these. The lock is taken and given
+ * back within the routine, so with nobody holding it there is nothing to do for it; an empty list, a larger
+ * block, a lock that is held (or the mixing thread, whose locks are noted) goes to the translated routine. */
+int rt_mixing(Cpu *c);                      /* sched.c */
+static uint32_t small_list(Cpu *c, uint32_t size, uint32_t use) {       /* where the list's head is, 0: not here */
+    const uint32_t set = LD32(0x5E4FE8u) - 140 * use + 0x28;
+    if (size - 1 >= 0x100 || LD32(LD32(set) + 12) || rt_mixing(c)) return 0;
+    return set + 0xC + (size - 1) / 8 * 4;
+}
+static uint32_t small_take(Cpu *c, uint32_t size, uint32_t use) {
+    const uint32_t l = small_list(c, size, use), p = l ? LD32(l) : 0;
+    if (p) ST32(l, LD32(p + 4));
+    return p;
+}
+static int small_give(Cpu *c, uint32_t p, uint32_t size, uint32_t use) {
+    const uint32_t l = small_list(c, size, use);
+    if (!l) return 0;
+    ST32(p + 4, LD32(l)); ST32(l, p);
+    return 1;
+}
+int native_004211d0(Cpu *c) {               /* (size, use): a block */
+    const uint32_t p = small_take(c, LD32(ESP + 4), LD32(ESP + 8));
+    if (!p) return 0;
+    EAX = p; ESP += 4;
+    return 1;
+}
+int native_004237d0(Cpu *c) {               /* (block, size, use): back to its list */
+    if (!small_give(c, LD32(ESP + 4), LD32(ESP + 8), LD32(ESP + 12))) return 0;
+    ESP += 4;
+    return 1;
+}
+int native_00429840(Cpu *c) {               /* a string (this in ECX: begin, end, end of the block) gives its block back */
+    const uint32_t p = LD32(ECX), size = LD32(ECX + 8) - p;
+    if (p && size && !small_give(c, p, size, 0)) return 0;
+    ESP += 4;
+    return 1;
+}
+int native_00403520(Cpu *c) {               /* (size): a string (ECX) gets a block of that size */
+    const uint32_t s = ECX, n = LD32(ESP + 4), p = small_take(c, n, 0);
+    if (!p) return 0;
+    ST32(s, p); ST32(s + 4, p); ST32(s + 8, p + n);
+    EAX = p + n; ESP += 8;
+    return 1;
+}
+int native_00403470(Cpu *c) {               /* (unused, size): the same, a new string */
+    const uint32_t s = ECX, n = LD32(ESP + 8), p = small_take(c, n, 0);
+    if (!p) return 0;
+    ST32(s, p); ST32(s + 4, p); ST32(s + 8, p + n);
+    EAX = s; ESP += 12;
+    return 1;
+}

@@ -32,7 +32,7 @@ OUT = os.path.join(WORK, 'vita')
 TITLE = 'Need for Speed: Porsche Unleashed'
 SHORT_TITLE = TITLE                    # the name under the bubble: the full title (owner's request)
 TITLE_ID = 'NFSPU0001'
-APP_VER = '01.03'
+APP_VER = '01.04'
 
 SRCS = ['src/x86/x86.c', 'src/runtime/core.c', 'src/runtime/galloc.c', 'src/runtime/sched.c', 'src/runtime/win_kernel.c',
         'src/runtime/win_misc.c', 'src/runtime/win_more.c', 'src/runtime/win_reg.c', 'src/runtime/win_sock.c', 'src/platform/net_bsd.c',

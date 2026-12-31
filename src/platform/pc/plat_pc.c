@@ -75,6 +75,7 @@ int plat_readdir(PlatDir *p, char *name, uint32_t namesz, uint32_t *size, int *i
     struct stat st;
     if (!e) return 0;
     snprintf(name, namesz, "%s", e->d_name);
+    if (!size) return 1;                /* the names alone: a stat is a disk access each */
     snprintf(full, sizeof full, "%s/%s", p->path, e->d_name);
     *size = 0; *is_dir = 0;
     if (!stat(full, &st)) { *size = (uint32_t)st.st_size; *is_dir = S_ISDIR(st.st_mode) ? 1 : 0; }

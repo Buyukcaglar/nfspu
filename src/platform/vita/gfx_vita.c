@@ -422,7 +422,7 @@ static void patcher_host_free(void *user, void *m) { (void)user; free(m); }
 
 /* ---- scenes ------------------------------------------------------------------------------ */
 static struct {
-    int valid, fp_a, fp_b, fp_m, tex, linear, addr, dfunc, dwrite, light;
+    int valid, fp_a, fp_b, fp_m, tex, linear, addr, dfunc, dwrite, light, prim;
     SceGxmFragmentProgram *fp;
     /* T1.1 candidate (uniform reuse, see put): the uniform values now in the reserved default buffers */
     int vu_ok, fu_ok;
@@ -747,6 +747,11 @@ static void put(int atest, int blend, int mask, int id, const GfxState *s, int d
         }
         if (id > 0) tex[id].used = epoch;
     }
+    /* GXM draws lines only in the polygon mode of their own: in the triangles' one nothing of them shows (the
+     * road and grid of the race's map, until v1.0.3) */
+    if (!cur.valid || cur.prim != (int)prim)
+        sceGxmSetFrontPolygonMode(ctx, prim == SCE_GXM_PRIMITIVE_LINES ? SCE_GXM_POLYGON_MODE_LINE : SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+    cur.prim = (int)prim;
     cur.dfunc = dfunc; cur.dwrite = dwrite; cur.valid = 1;
     /* Uniforms. Every draw used to reserve both default uniform buffers and write them again, though
      * runs of draws share the same values (the scale only changes with the viewport; operator, flags,
@@ -896,6 +901,16 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     uint32_t vmin = 255;
     int atest;
     if (!ctx || !n) return;
+    if (prim == GFX_POINTS) {           /* GXM takes a point's size from the vertex program, which gives none: a square of a pixel */
+        static const float cx[6] = {-.5f, .5f, .5f, -.5f, .5f, -.5f}, cy[6] = {-.5f, -.5f, .5f, -.5f, .5f, .5f};
+        GfxVertex t[6 * 32];
+        uint32_t m = 0, j;
+        for (i = 0; i < n; i++) {
+            for (j = 0; j < 6; j++, m++) { t[m] = v[i]; t[m].x += cx[j]; t[m].y += cy[j]; }
+            if (m == 6 * 32 || i + 1 == n) { gfx_draw(s, GFX_TRIS, t, m); m = 0; }
+        }
+        return;
+    }
     if (n * sizeof(GfxVertex) > VHALF) { rt_resource("Vita: a draw larger than the vertex pool half was not drawn", n, VHALF / sizeof(GfxVertex)); return; }
     if (prim == GFX_TRIS) n -= n % 3;
     else if (prim == GFX_LINES) n &= ~1u;
@@ -934,7 +949,7 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
         if (ta * vmin >= ((uint32_t)s->alpha_ref + 2u) * 255u) { atest = 0; draws_noat++; }
     }
     put(atest, s->blend ? 1 + (s->blend_fn <= 4 ? s->blend_fn : 0) : 0, 1, id, s, s->depth_test ? s->depth_func : GFX_CMP_ALWAYS, s->depth_test && s->depth_write && !gfx_light_pass(s), op, 0.9999f,
-        prim == GFX_TRIS ? SCE_GXM_PRIMITIVE_TRIANGLES : prim == GFX_LINES ? SCE_GXM_PRIMITIVE_LINES : SCE_GXM_PRIMITIVE_POINTS, q, n);
+        prim == GFX_LINES ? SCE_GXM_PRIMITIVE_LINES : SCE_GXM_PRIMITIVE_TRIANGLES, q, n);
     draws++;
     if (!draw_time_off) { uint64_t d = plat_ticks_us() - p0; draw_us += d; draw_all += d; }
 }
@@ -950,7 +965,7 @@ static void quad(GfxVertex *q, float x0, float y0, float x1, float y1, float z, 
     }
 }
 
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy) {
     if (!ctx) return;
     gpu_idle();
     if (w && w <= W && h <= H) {
@@ -980,7 +995,7 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
             sceGxmDepthStencilSurfaceSetForceLoadMode(&sm_cont, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         }
         small = 1; TW = w; TH = h;
-        out_x = ox; out_y = oy; out_w = (float)w * sc; out_h = (float)h * sc;
+        out_x = ox; out_y = oy; out_w = (float)w * scx; out_h = (float)h * sc;
     } else { small = 0; TW = W; TH = H; }
     frame_split = 0;
     vx0 = vy0 = 0; vx1 = (int)TW; vy1 = (int)TH;
@@ -1305,6 +1320,16 @@ static void self_test(void) {
     rt_log("gfx: self-test red %08x (expect ffff0000), outside %08x, clip x=30 %08x (expect 0) x=35 %08x (expect ff0000ff), "
            "CPU pixel kept %08x (expect 12345678), depth-clear + LESS %08x (expect ff00ff00)",
            rt_mem[15 * W + 15], rt_mem[5 * W + 5], rt_mem[15 * W + 30], rt_mem[15 * W + 35], keep, rt_mem[110 * W + 110]);
+    {   /* a line and a point (the race's map) */
+        s.depth_test = 0; s.depth_write = 0; s.depth_func = GFX_CMP_ALWAYS;
+        quad(v, 200, 60, 240, 60, 0.5f, 0xFF00FFFFu);       /* its first two corners */
+        gfx_draw(&s, GFX_LINES, v, 2);
+        quad(v, 260.5f, 60.5f, 261, 61, 0.5f, 0xFFFFFF00u);
+        gfx_draw(&s, GFX_POINTS, v, 1);
+        gpu_idle();
+        rt_log("gfx: self-test line %08x %08x, point %08x (expect a colour in one of the first two, and in the third)",
+               rt_mem[59 * W + 220], rt_mem[60 * W + 220], rt_mem[60 * W + 260]);
+    }
     memset(rt_mem, 0, W * H * 4);
     {   /* guard band probe, without the CPU clip: a triangle over pixel (200, 200) whose other corners
            lie e pixels off screen, flat (rhw 1) and in perspective (rhw 1 near, 0.01 far) */

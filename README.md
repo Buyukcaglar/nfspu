@@ -20,6 +20,10 @@ Frames the port saved during races.
 
 ## Versions
 
+- **v1.0.4**, 2026-12-31: a 4:3 picture on PS3 (#8), night races without stripes on the road (#10), H-shifters
+  and rev lights on Windows (#11), rebalanced force feedback (#7).
+  [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.4),
+  [notes](docs/RELEASE_NOTES_v1.0.4.md).
 - **v1.0.3**, 2026-12-25: a wheel or controller stays in the Controllers menu after a race, no lost clicks in
   the menus on Windows.
   [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.3),
@@ -73,9 +77,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFSPU-v1.0.3-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFSPU-v1.0.3-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFSPU-v1.0.3-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFSPU-v1.0.4-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFSPU-v1.0.4-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFSPU-v1.0.4-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 Every platform needs a **game folder**: the game's data with Verok's patch v1.0.6 unpacked over it.
 

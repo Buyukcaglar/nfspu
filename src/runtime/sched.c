@@ -557,6 +557,7 @@ static void mix_note(Cpu *c, uint32_t cs) {
     for (i = 0; i < g_mix_n; i++) if (g_mix_cs[i] == cs) return;
     if (g_mix_n < 8) { g_mix_cs[g_mix_n++] = cs; rt_log("sched: the sound mixer takes lock %08x", cs); }
 }
+int rt_mixing(Cpu *c) { return c == g_mix_cpu; }
 int rt_mix_lock(Cpu *c) {
     uint32_t i;
     g_mix_cpu = c;

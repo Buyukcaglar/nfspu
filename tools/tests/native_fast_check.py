@@ -206,11 +206,37 @@ def main():
         for k in range(8): dw(m, P + 4 * k, near0())
         return [P, rnd.choice((P, P + 12, P + 4))]
 
+    def pool(m):                                    # the small blocks' lists: some empty, some of one block or two
+        heap = 0x760000
+        dw(m, 0x5e4fe8, heap)
+        for use in (0, 1):
+            s = heap - 140 * use + 0x28
+            dw(m, s, 0x770000 + 0x100 * use)
+            for k in range(32):
+                b = 0x780000 + 0x10000 * use + 0x400 * k
+                dw(m, s + 0xc + 4 * k, b if rnd.random() < .95 else 0)
+                dw(m, b + 4, rnd.choice((0, b + 0x200)))
+        return rnd.choice((rnd.randint(1, 256), rnd.randint(1, 256), 8, 256, 1)), rnd.choice((0, 1))
+
+    def take(m): return list(pool(m))
+
+    def give(m):
+        n, use = pool(m)
+        return [Q, n, use]
+
+    def string(m, block=False):
+        n, _ = pool(m)
+        m.ecx = R
+        if block:
+            p = rnd.choice((Q, Q, Q, 0))
+            dw(m, R, p); dw(m, R + 4, p); dw(m, R + 8, p + rnd.choice((n, n, n, 0)))
+        return [n, 0]
+
     only = [int(a, 16) for a in sys.argv[4:]]                               # addresses: only these (one process each)
     B.set_run.argtypes = [ctypes.c_void_p]
     B.set_run(ctypes.cast(A.check_run, ctypes.c_void_p))
     bad = 0
-    for addr, make, trials in ((0x53dab0, text, 900), (0x5b0730, transform, 400), (0x5398b0, matrices, 600), (0x53e2e0, length, 400), (0x54c030, clip, 3000), (0x488b50, areas, 3000), (0x486090, triangle, 3000), (0x5731e0, point, 1500), (0x47f310, ball, 3000), (0x47f400, view, 2500), (0x53a6c0, matrix, 3000), (0x532910, dot, 1500), (0x53ece0, box, 900), (0x44a220, params, 600), (0x44a580, lambda m: params(m, 3), 600), (0x53d920, search, 600), (0x53c490, lists, 400), (0x53c530, lists, 400),
+    for addr, make, trials in ((0x4211d0, take, 900), (0x4237d0, give, 900), (0x429840, lambda m: string(m, True), 900), (0x403520, string, 900), (0x403470, lambda m: string(m)[::-1], 900), (0x53dab0, text, 900), (0x5b0730, transform, 400), (0x5398b0, matrices, 600), (0x53e2e0, length, 400), (0x54c030, clip, 3000), (0x488b50, areas, 3000), (0x486090, triangle, 3000), (0x5731e0, point, 1500), (0x47f310, ball, 3000), (0x47f400, view, 2500), (0x53a6c0, matrix, 3000), (0x532910, dot, 1500), (0x53ece0, box, 900), (0x44a220, params, 600), (0x44a580, lambda m: params(m, 3), 600), (0x53d920, search, 600), (0x53c490, lists, 400), (0x53c530, lists, 400),
                                (0x53c5d0, lambda m: lists(m, True), 400)):
         if only and addr not in only: continue
         diff = regs = ran = 0
@@ -233,6 +259,7 @@ def main():
                 mm[STACK - 0x400:STACK] = 0
                 if addr == 0x53dab0:
                     mm[STACK + 4:STACK + 24] = 0            # its arguments, which it uses as variables
+                if addr == 0x403470: mm[STACK + 8:STACK + 12] = 0   # the same
                 if addr in (0x47f400, 0x53a6c0):
                     mm[STACK + 4:STACK + 12] = 0
                 if addr == 0x47f310:
@@ -247,7 +274,7 @@ def main():
             if kb == -1:                        # left to the translated routine
                 continue
             ran += 1
-            hard = [i for i in range(8) if i not in ((0, 1, 2) if addr in (0x44a580, 0x54c030, 0x47f310, 0x5731e0, 0x47f400, 0x532910) or 0x53c490 <= addr <= 0x53c5d0 else (1, 2)) and rb[i] != (r0[i] if i in (3, 5, 6, 7) else ra[i])]   # those return nothing
+            hard = [i for i in range(8) if i not in ((0, 1, 2) if addr in (0x4237d0, 0x429840, 0x44a580, 0x54c030, 0x47f310, 0x5731e0, 0x47f400, 0x532910) or 0x53c490 <= addr <= 0x53c5d0 else (1, 2)) and rb[i] != (r0[i] if i in (3, 5, 6, 7) else ra[i])]   # those return nothing
             d = np.nonzero(ma != mb)[0]
             if ka or kb or hard or ta != tb or len(d):
                 diff += 1

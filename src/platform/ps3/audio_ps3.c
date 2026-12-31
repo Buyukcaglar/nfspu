@@ -27,6 +27,7 @@ static volatile int running;
 static int ready;                       /* libaudio and the port are open */
 static sys_ppu_thread_t tid;
 static uint32_t underruns;
+extern uint32_t dsound_fed;
 
 static void fill(float *dst) {
     uint32_t i, r = rpos, avail = wpos - r;
@@ -61,6 +62,7 @@ static void audio_loop(void *arg) {
         sysEventQueueReceive(evq, &ev, 20 * 1000);
         cur = *(volatile u64 *)(u64)cfg.readIndex;
         dst = (f32 *)(u64)cfg.audioDataStart + cfg.channelCount * AUDIO_BLOCK_SAMPLES * (u32)((cur + 1) % cfg.numBlocks);
+        dsound_feed();
         fill(block);
         memcpy(dst, block, sizeof block);
         {   /* a level line about every 5 s, so the log shows the sound is not silent */
@@ -69,7 +71,7 @@ static void audio_loop(void *arg) {
             int i;
             for (i = 0; i < 2 * AUDIO_BLOCK_SAMPLES; i++) { float v = block[i] < 0 ? -block[i] : block[i]; if (v > peak) peak = v; }
             if (++n % 1000 == 0) {
-                rt_log("audio: peak %.2f, %u starved blocks, %u frames queued", (double)peak, underruns - starved0, wpos - rpos);
+                rt_log("audio: peak %.2f, %u starved blocks, %u frames queued, fed %u times", (double)peak, underruns - starved0, wpos - rpos, dsound_fed);
                 peak = 0; starved0 = underruns;
             }
         }

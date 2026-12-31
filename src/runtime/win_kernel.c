@@ -82,35 +82,80 @@ static void guest_full(const char *in, char *out, size_t outsz) {
 }
 
 /* Windows file names ignore case; console file systems do not. Where a path component does
- * not exist as spelled, use the directory entry that matches without regard to case. */
-static void fix_case(char *host, size_t root) {
+ * not exist as spelled, use the directory entry that matches without regard to case.
+ *
+ * The names of each folder read are kept. Every file the game opens is looked for in the user folder and
+ * then in the game folder, and reading a folder anew for each took up to 45 ms on the PS3. The game folder
+ * never changes while the game runs (all writes go to the user folder), so its names are the answer; the
+ * user folder's are forgotten at each write (rt_host_path_w), and a name they lack is asked for once more. */
+typedef struct DirNames { struct DirNames *next; uint32_t len; char *names, path[1]; } DirNames;     /* names: each with its 0 */
+static DirNames *g_dirs;
+static int game_fixed(const char *host) {       /* below the game folder, and nothing is written there */
+    size_t n = strlen(g_host_root);
+    return g_user_root[0] && !strncmp(host, g_host_root, n) && (!host[n] || host[n] == '/') &&
+           strncmp(host, g_user_root, strlen(g_user_root));
+}
+static void dirs_forget(void) {
+    DirNames **p = &g_dirs, *d;
+    while ((d = *p) != NULL) {
+        if (game_fixed(d->path)) { p = &d->next; continue; }
+        *p = d->next;
+        free(d->names); free(d);
+    }
+}
+static const DirNames *dir_names(const char *path) {
+    DirNames *d;
+    PlatDir *h;
+    char name[260];
+    uint32_t cap = 0;
+    for (d = g_dirs; d; d = d->next) if (!strcmp(d->path, path)) return d;
+    if (!(d = (DirNames *)calloc(1, sizeof *d + strlen(path)))) return NULL;
+    strcpy(d->path, path);
+    if ((h = plat_opendir(path)) != NULL) {
+        while (plat_readdir(h, name, sizeof name, NULL, NULL)) {
+            uint32_t n = (uint32_t)strlen(name) + 1;
+            if (d->len + n > cap) {
+                char *q = (char *)realloc(d->names, cap = cap * 2 + 1024);
+                if (!q) break;
+                d->names = q;
+            }
+            memcpy(d->names + d->len, name, n);
+            d->len += n;
+        }
+        plat_closedir(h);
+    }
+    d->next = g_dirs;
+    return g_dirs = d;
+}
+static int fix_case(char *host, size_t root) {      /* 0: no such file */
+    const int fixed = game_fixed(host);
     char *comp = host + root;
-    if (plat_is_dir(host) >= 0) return;
+    if (!fixed && plat_is_dir(host) >= 0) return 1;
     while (*comp == '/') {
-        char *end, save, name[260];
-        uint32_t size;
-        int is_dir, found = 0;
-        PlatDir *d;
+        const DirNames *d;
+        const char *q, *hit = NULL;
+        char *end;
+        size_t n;
         comp++;
         end = strchr(comp, '/');
         if (!end) end = comp + strlen(comp);
-        if (end == comp) return;
-        save = *end;
-        *end = 0;
-        if (plat_is_dir(host) < 0) {
-            comp[-1] = 0;                               /* parent directory */
-            d = plat_opendir(host);
-            comp[-1] = '/';
-            if (d) {
-                while (!found && plat_readdir(d, name, sizeof name, &size, &is_dir))
-                    if (strlen(name) == (size_t)(end - comp) && ieq(name, comp)) { memcpy(comp, name, strlen(name)); found = 1; }
-                plat_closedir(d);
-            }
-            if (!found) { *end = save; return; }        /* new file or missing path: leave as given */
+        if (end == comp) return 1;
+        n = (size_t)(end - comp);
+        comp[-1] = 0;                               /* parent directory */
+        d = dir_names(host);
+        comp[-1] = '/';
+        for (q = d ? d->names : NULL; q && q < d->names + d->len; q += strlen(q) + 1) {
+            size_t i;
+            if (strlen(q) != n) continue;
+            if (!memcmp(q, comp, n)) { hit = q; break; }
+            for (i = 0; i < n && tolower((unsigned char)q[i]) == tolower((unsigned char)comp[i]); i++) ;
+            if (i == n && !hit) hit = q;
         }
-        *end = save;
+        if (!hit) return 0;                         /* new file or missing path: leave as given */
+        memcpy(comp, hit, n);
         comp = end;
     }
+    return 1;
 }
 
 /* Everything the game writes (settings, players, saved cars, replays, records) goes to the user folder,
@@ -135,11 +180,11 @@ static int guest_rel(const char *guest, char *rel, size_t relsz) {
     full[rl] = 0;
     return ieq(full, GUEST_ROOT);
 }
-static void host_join(const char *root, const char *rel, char *out, size_t outsz) {
+static int host_join(const char *root, const char *rel, char *out, size_t outsz) {
     char *p;
     snprintf(out, outsz, "%s%s", root, rel);
     for (p = out; *p; p++) if (*p == '\\') *p = '/';
-    fix_case(out, strlen(root));
+    return fix_case(out, strlen(root));
 }
 
 /* where a file is read from */
@@ -147,8 +192,7 @@ int rt_host_path(const char *guest, char *out, size_t outsz) {
     char rel[600];
     if (!guest_rel(guest, rel, sizeof rel)) return 0;
     if (g_user_root[0] && rel[0]) {
-        host_join(g_user_root, rel, out, outsz);
-        if (plat_is_dir(out) >= 0) return 1;
+        if (host_join(g_user_root, rel, out, outsz) && plat_is_dir(out) >= 0) return 1;
     }
     host_join(g_host_root, rel, out, outsz);
     if (ieq(rel, "\\fe.txt") && g_user_root[0] && plat_is_dir(out) < 0) {
@@ -170,11 +214,13 @@ int rt_host_path_w(const char *guest, char *out, size_t outsz, int keep) {
     FILE *in, *o;
     size_t n;
     if (!guest_rel(guest, rel, sizeof rel)) return 0;
-    if (!g_user_root[0]) { host_join(g_host_root, rel, out, outsz); return 1; }
+    if (!g_user_root[0]) { host_join(g_host_root, rel, out, outsz); dirs_forget(); return 1; }
     host_join(g_user_root, rel, out, outsz);
+    dirs_forget();                                  /* the caller makes, renames or deletes it */
     if (plat_is_dir(out) >= 0) return 1;
     host_join(g_host_root, rel, from, sizeof from);
     make_parents(out);
+    dirs_forget();
     if (keep && plat_is_dir(from) == 0 && (in = fopen(from, "rb")) != NULL) {
         if ((o = fopen(out, "wb")) != NULL) {
             while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, o);

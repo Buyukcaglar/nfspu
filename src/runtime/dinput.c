@@ -208,6 +208,29 @@ static uint32_t pad_buttons(const Dev *d) {
     if (waiting) b &= ~((1u << PAD_L2) | (1u << PAD_R2)) | g_pads[d->pad].wheel_lr;
     return b;
 }
+/* A shifter's lever in gear, or a switch, is a joystick button that stays down: while the game waits for a new
+ * control it must not take that one. Every button already down for HELD_MS is left out there, and in all the
+ * menus: the game reads the joystick once before its waiting box is first drawn (#11). */
+#if PAD_EXTRA
+#define HELD_MS 1000u
+static uint32_t g_held_ext, g_held_btn;
+static uint32_t held_of(uint32_t down, uint32_t *was, uint32_t *since) {
+    uint32_t t = plat_ticks_ms(), held = 0;
+    int i;
+    for (i = 0; i < 32; i++) {
+        if (!((down >> i) & 1)) continue;
+        if (!((*was >> i) & 1)) since[i] = t;
+        else if (t - since[i] >= HELD_MS) held |= 1u << i;
+    }
+    *was = down;
+    return held;
+}
+static void held_buttons(const InputPad *p) {      /* at every input poll, before ext_buttons adds its own */
+    static uint32_t was_ext, was_btn, since_ext[32], since_btn[32];
+    g_held_ext = held_of(p->ext, &was_ext, since_ext);
+    g_held_btn = held_of(p->buttons, &was_btn, since_btn);
+}
+#endif
 /* A wheel's extra buttons (the paddles, the shifter's gears...) are joystick buttons of their own, so
  * each can be bound; by default some also work as a pad button (the paddles shift as triangle and
  * square do), but not while the game waits for a new control. */
@@ -309,6 +332,10 @@ static uint32_t obj_value(Dev *d, int i) {
     case O_AXIS: return (uint32_t)axis_value(d, o.index);
     case O_POV: return pov_value(d);
     default:
+#if PAD_EXTRA
+        if (d->pad == 0 && (!rt_race_display || remap_waiting()) &&
+            ((o.index >= PAD_COUNT ? g_held_ext >> (o.index - PAD_COUNT) : g_held_btn >> o.index) & 1)) return 0;
+#endif
         if (o.index >= PAD_COUNT) return ((g_pads[d->pad].ext >> (o.index - PAD_COUNT)) & 1) ? 0x80 : 0;
         return ((pad_buttons(d) >> o.index) & 1) ? 0x80 : 0;
     }
@@ -346,6 +373,9 @@ static void pump_key_msgs(void) {
     InputPad pad;
     while (input_key_msg(&dik, &down)) win_post_key(dik, down);
     input_poll(keys, &pad);
+#if PAD_EXTRA
+    held_buttons(&pad);
+#endif
     ext_buttons(&pad);
     g_menu_pad = pad;
     if (pad.buttons != last) {
@@ -644,6 +674,9 @@ static void sample(void) {
     int down, i, k;
     g_sampled_ms = plat_ticks_ms();
     input_poll(g_keys, &g_pad);
+#if PAD_EXTRA
+    held_buttons(&g_pad);
+#endif
     ext_buttons(&g_pad);
     {   /* player 2's pad: read while the game has its joystick in use, which also takes that pad
          * out of player 1's */
@@ -801,8 +834,16 @@ static void rumble_state(void) {
  *                        or a pull to one side (offset +-100 % with a negative coefficient: the car
  *                        sliding, the front wheels pushed by the road).
  * The spring's first axis is the steering axis and goes over as it is; the others lose their Y
- * direction and become vibrations along the steering axis. USER/port.txt wheel_force scales it all
+ * direction and become vibrations along the steering axis.
+ * The balance (#7): on the sticks these forces were made for, the vibrations shook the other axis and the
+ * spring was felt over a throw the hand uses in full. On a wheel both are on one axis, and a bend takes a small
+ * part of the turn. This game's shake is slow (4-12 Hz, which moves the rim, where NFS3's buzzes) and its spring
+ * weak (0.06-0.48 of full force at all levels 100 %, against 0.75-0.95 in NFS3), so the shake drowned the rest.
+ * A wheel gets half the shake (WHEEL_SHAKE) and a spring that reaches its force, the game's own
+ * maximum, at half the turn (WHEEL_GRIP). USER/port.txt wheel_force scales it all
  * (100 = as the game asks, 0 = no forces); wheel_invert turns the forces round. */
+#define WHEEL_SHAKE 0.5f
+#define WHEEL_GRIP 2.0f
 static float wheel_cfg_gain(void) {      /* wheel_force / 100, negative with wheel_invert */
     static int v = -1, inv;
     if (v < 0) {
@@ -832,11 +873,12 @@ static void wheel_out(float devgain) {
             float g = e->gain / 10000.0f;
             f.spring = 1;
             f.offset = e->cond[0] / 10000.0f;
-            f.pos_coef = e->cond[1] / 10000.0f * g; f.neg_coef = e->cond[2] / 10000.0f * g;
+            f.pos_coef = e->cond[1] / 10000.0f * g * WHEEL_GRIP; f.neg_coef = e->cond[2] / 10000.0f * g * WHEEL_GRIP;
             f.pos_sat = (uint32_t)e->cond[3] / 10000.0f * g; f.neg_sat = (uint32_t)e->cond[4] / 10000.0f * g;
             f.dead = e->cond[5] / 10000.0f;
         } else if (e->kind == 2 && m > 0) {   /* square waves in slot 0, the others in slot 1: the stronger */
             int sq = e->guid1 == 0x13541C22u, k = sq ? 0 : 1;
+            if (sq) m *= WHEEL_SHAKE;
             if (m > f.wave[k].mag) {
                 f.wave[k].on = 1; f.wave[k].square = sq;
                 f.wave[k].mag = m; f.wave[k].period_us = e->period_us ? e->period_us : 50000;
@@ -1531,3 +1573,82 @@ uint32_t dinput_joy_sources(uint32_t binding, int pad) {
     }
     return 0;
 }
+
+/* ---- H-shifter and rev lights (#11) ------------------------------------------------------------------ */
+/* The game only shifts one gear up or down at a time. rt_input_tick runs when player 1's controls for a tick have
+ * been read and not yet sent (0x412E70 before 0x413800: to this race, its replay and a network game). The record is
+ * four bytes at TICK_RECORD, the first an action's number << 3 and three held buttons: actions 2 and 3 shift up and
+ * down (0x413890, from the car's present gear). While the lever is in another gear than the car, presses go out, one
+ * gear each, until they agree; the player's other actions go first. The lever between gears leaves the car in its
+ * gear, as every shift passes there, but after NEUTRAL_MS the car goes to neutral, if the lever put it in gear and
+ * no other control has shifted since.
+ * A press that did nothing is sent again after half a second, or an eighth out of neutral. */
+#if PAD_EXTRA
+#define TICK_RECORD 0x5E99DCu
+#define ACT_SHIFT_UP 2u
+#define ACT_SHIFT_DOWN 3u
+#define PLAYER_AUTO 0x658098u           /* 1: automatic gearbox; one every PLAYER_SIZE bytes, by CAR_PLAYER */
+#define PLAYER_SIZE 0x580u
+#define CAR_PLAYER 0x520u
+#define CAR_SPECS 0x760u                /* pointer: +0x50 the number of gears, R and N too; +0x94 the highest rpm */
+#define CAR_GEAR 0xd82u                 /* byte: 0 R, 1 N, 2 first ... */
+#define CAR_AI 0xda8u                   /* not 0: the computer drives it */
+#define CAR_RPM 0xdb4u
+#define NEUTRAL_MS 1000u
+static uint32_t player_car(void) {      /* player 1's car in a race, 0 when there is none */
+    uint32_t car = rt_race_display ? LD32(RS_CARS) : 0;
+    if (car < 0x10000u || LD32(car + CAR_PLAYER) > 7u || LD32(car + CAR_SPECS) < 0x10000u || LD32(car + CAR_AI)) return 0;
+    return car;
+}
+static int shifter_bound(uint32_t ext) {     /* one of the shifter's buttons has a job of its own in the game */
+    uint32_t k;
+    for (k = 0; k < 208; k++) {
+        uint32_t b = LD32(0x5E9668u + 4u * k), n = b >> 8;
+        if ((b & 0xFFu) == 1u && n >= PAD_COUNT && n < PAD_COUNT + PAD_EXTRA && (ext >> (n - PAD_COUNT) & 1)) return 1;
+    }
+    return 0;
+}
+static void shifter_tick(uint32_t car) {
+    static int wait, last_lever, ours, out;     /* ours: the lever put the car in its gear */
+    static uint32_t from, idle_since;
+    uint32_t ext, n, gear, want, b = LD8(TICK_RECORD), act = b >> 3;
+    int lever;
+    if (!input_gear(&lever, &ext) || !car || LD32(PLAYER_AUTO + PLAYER_SIZE * LD32(car + CAR_PLAYER)) == 1 || shifter_bound(ext)) {
+        wait = ours = out = last_lever = 0;
+        return;
+    }
+    if (!lever && (act == ACT_SHIFT_UP || act == ACT_SHIFT_DOWN)) ours = 0;     /* another control shifts: its gear stays */
+    n = LD32(LD32(car + CAR_SPECS) + 0x50u);
+    if (n < 3 || n > 12) return;
+    gear = LD8(car + CAR_GEAR);
+    if (lever != last_lever) {
+        if (lever) rt_log("shifter: lever %d, the car in %u of %u (0 R, 1 N, 2 first)", lever, gear, n);
+        else idle_since = plat_ticks_ms();
+        last_lever = lever; wait = 0;
+    }
+    if (lever) { want = lever < 0 ? 0 : (uint32_t)lever + 1u; ours = 1; }
+    else if (ours && plat_ticks_ms() - idle_since >= NEUTRAL_MS) want = 1;
+    else return;
+    if (want > n - 1u) want = n - 1u;               /* a car with fewer gears: its top one */
+    if (!lever && gear == want) { ours = 0; return; }       /* in neutral: the paddles may take it from here */
+    if (act == ACT_SHIFT_UP || act == ACT_SHIFT_DOWN) act = 0;     /* the lever decides */
+    if (wait && gear != from) wait = 0;             /* it has shifted */
+    if (wait) wait--;
+    if (out) out = 0;                               /* a tick without between two presses */
+    else if (!act && gear != want && !wait) { act = want > gear ? ACT_SHIFT_UP : ACT_SHIFT_DOWN; out = 1; from = gear; wait = gear == 1 ? 8 : 32; }
+    ST8(TICK_RECORD, (b & 7u) | act << 3);
+}
+/* A wheel's rev lights: the last comes on at 5/6 of the highest engine speed, the four before it on the way up, and
+ * all flash close to the limit (as in the NFS3 port). */
+static void lights_tick(uint32_t car) {
+    static const float at[] = {0.60f, 0.66f, 0.72f, 0.78f, 5.0f / 6.0f, 0.97f};
+    static int n;
+    float r = 0, top;
+    if (!input_has_rev_lights()) return;
+    if (car && (top = LDF32(LD32(car + CAR_SPECS) + 0x94u)) > 0) r = LDF32(car + CAR_RPM) / top;
+    while (n < 6 && r > at[n]) n++;
+    while (n > 0 && r < at[n - 1] - 0.01f) n--;     /* a little lower on the way down: no flicker at a step */
+    input_rev_lights(n);
+}
+void rt_input_tick(void) { if (!x86_det) { uint32_t car = player_car(); shifter_tick(car); lights_tick(car); } }
+#endif

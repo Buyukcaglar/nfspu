@@ -1,6 +1,7 @@
 /* Host networking (net.h) over BSD sockets: Winsock on the PC build, libnet on the PS3, SceNet
  * through newlib on the Vita. Every socket is non-blocking; the Winsock layer waits by polling. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "net.h"
@@ -73,6 +74,18 @@ static void addr(struct sockaddr_in *a, uint32_t ip, uint16_t port) {
     a->sin_addr.s_addr = htonl(ip);
 }
 
+/* Windows, for tests: NFS_LOOPBACK (any value) keeps the network inside this PC, where the firewall asks nothing: every
+ * port opens on 127.0.0.1, which is also the local address, and broadcasts go to it */
+#if defined(_WIN32)
+static int loopback(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("NFS_LOOPBACK") != NULL;
+    return on;
+}
+#else
+#define loopback() 0
+#endif
+
 int pn_init(void) {
     static int state;                   /* 0 not tried, 1 up, -1 failed */
     if (state) return state > 0;
@@ -121,8 +134,11 @@ void pn_close(int s) { if (s >= 0) CLOSE(s); }
 
 int pn_bind(int s, uint32_t ip, uint16_t port, int reuse) {
     struct sockaddr_in a;
-    if (reuse) { int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one); }
-    addr(&a, ip, port);
+#if defined(_WIN32)
+    if (reuse < 0) { int one = 1; setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one, sizeof one); }
+#endif
+    if (reuse > 0) { int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one); }
+    addr(&a, !ip && loopback() ? 0x7F000001u : ip, port);
     return bind(s, (struct sockaddr *)&a, sizeof a) == 0 ? 0 : fail();
 }
 
@@ -199,7 +215,7 @@ int pn_recv(int s, void *p, int n) {
 int pn_sendto(int s, const void *p, int n, uint32_t ip, uint16_t port) {
     struct sockaddr_in a;
     int r;
-    addr(&a, ip, port);
+    addr(&a, ip == 0xFFFFFFFFu && loopback() ? 0x7F000001u : ip, port);
     r = (int)sendto(s, (const char *)p, n, 0, (struct sockaddr *)&a, sizeof a);
     return r >= 0 ? r : fail();
 }
@@ -232,10 +248,11 @@ uint32_t pn_local_ip(void) {
     return ntohl(a.s_addr);
 #elif defined(_WIN32)
     /* the address the route to the outside leaves from: a UDP "connect" picks it, nothing is sent */
-    int s = (int)socket(AF_INET, SOCK_DGRAM, 0);
+    int s;
     uint32_t ip = 0;
     struct sockaddr_in a;
-    if (s < 0) return 0;
+    if (loopback()) return 0x7F000001u;
+    if ((s = (int)socket(AF_INET, SOCK_DGRAM, 0)) < 0) return 0;
     addr(&a, 0xC0A80001u, 9);           /* 192.168.0.1: any non-local address works */
     if (connect(s, (struct sockaddr *)&a, sizeof a) == 0) {
         socklen_t_ l = sizeof a;

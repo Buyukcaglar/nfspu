@@ -770,11 +770,11 @@ void gfx_read(uint32_t *argb) {
 
 static uint32_t g_tw, g_th;             /* game side: the surface size (gfx_target); 0 = the display */
 
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy) {
     Cmd *c = cmd(C_TARGET);
     c->i[0] = (int)w; c->i[1] = (int)h;
     c->i[2] = (int)(ox + 0.5f); c->i[3] = (int)(oy + 0.5f);
-    c->i[4] = (int)((float)w * sc + 0.5f); c->i[5] = (int)((float)h * sc + 0.5f);
+    c->i[4] = (int)((float)w * scx + 0.5f); c->i[5] = (int)((float)h * sc + 0.5f);
     g_tw = w; g_th = h;
     push(c);
 }

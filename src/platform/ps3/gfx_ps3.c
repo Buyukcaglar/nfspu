@@ -59,11 +59,12 @@ static u32 color_off[2];
 static u32 *disp_mem[2];                /* the display buffers as the PPU sees them (screenshots) */
 /* gfx_target: the surface drawn to. tw x th at t_off/t_depth (pitch t_pitch): the render target, or
  * for a mode smaller than the display a surface of its own (s_*), which each present scales into
- * the display buffer at (out_x, out_y, out_w, out_h) with the RSX's bilinear scaler. */
+ * the display buffer at (out_x, out_y, out_w, out_h) with the RSX's bilinear scaler. With anti-aliasing such
+ * a mode is drawn into the first tw x th pixels of the multisampled target, and s_* takes the average. */
 static u32 tw, th, t_pitch, t_off, t_depth;
 static u32 *t_mem;
 static int small;
-static u32 s_off, s_depth, s_bytes, out_x, out_y, out_w, out_h;
+static u32 s_off, s_pitch, s_depth, s_bytes, out_x, out_y, out_w, out_h;
 static u32 *s_mem;
 static int bars;                        /* display buffers still to clear around the scaled picture */
 static u32 rt_off, depth_off;           /* render target and depth buffer (local memory) */
@@ -346,6 +347,12 @@ static int pick_resolution(void) {
     static const u8 order[] = {VIDEO_RESOLUTION_1080, VIDEO_RESOLUTION_720, VIDEO_RESOLUTION_576, VIDEO_RESOLUTION_480};
     unsigned i;
     videoState st;
+    int lines = rt_cfg_int("video_lines", 0);   /* port.txt, for tests: 1080, 720, 576 or 480 lines, if the TV takes them */
+    for (i = 0; lines && i < sizeof order; i++) {
+        videoResolution res;
+        videoGetResolution(order[i], &res);
+        if (res.height == lines && videoGetResolutionAvailability(VIDEO_PRIMARY, order[i], VIDEO_ASPECT_AUTO, 0) == 1) return order[i];
+    }
     for (i = 0; i < sizeof order; i++)
         if (videoGetResolutionAvailability(VIDEO_PRIMARY, order[i], VIDEO_ASPECT_AUTO, 0) == 1) return order[i];
     videoGetState(0, 0, &st);
@@ -421,6 +428,14 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     if (thrash_vjob) cb_install();      /* only the SPU vertex jobs need it (started before this) */
     r = pick_resolution();
     videoGetResolution(r, &res);
+    {   /* a console set to a 4:3 TV (it can be at 480 and 576 lines only) */
+        extern int gfx_tv43;
+        videoState st;
+        memset(&st, 0, sizeof st);
+        videoGetState(0, 0, &st);
+        gfx_tv43 = res.height <= 576 && st.displayMode.aspect == VIDEO_ASPECT_4_3;
+        rt_log("gfx: the console's picture: resolution id %d, aspect %d (1 = 4:3, 2 = 16:9)", st.displayMode.resolution, st.displayMode.aspect);
+    }
     memset(&vc, 0, sizeof vc);
     vc.resolution = (u8)r;
     vc.format = VIDEO_BUFFER_FORMAT_XRGB;
@@ -602,7 +617,7 @@ static void scissor(int x0, int y0, int x1, int y1) {
     rsxSetScissor(ctx, (u16)x0, (u16)y0, (u16)(x1 - x0), (u16)(y1 - y0));
 }
 
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy) {
     if (pending) wait_label();          /* queued work still uses the old surface */
     if (w && w <= disp_w && h <= disp_h) {
         u32 p = (w * 4u + 63u) & ~63u;
@@ -610,23 +625,29 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
             if (s_mem) { rsxFree(s_mem); }
             s_bytes = p * h;
             s_mem = (u32 *)rsx_need(64, s_bytes, "PS3: the mode-sized surface"); memset(s_mem, 0, s_bytes); rsxAddressToOffset(s_mem, &s_off);
-            if (!s_depth) { void *b = rsx_need(64, disp_h * pitch, "PS3: the mode-sized surface's depth buffer"); rsxAddressToOffset(b, &s_depth); }   /* fits any mode */
+            if (!s_depth && !aa_mode) { void *b = rsx_need(64, disp_h * pitch, "PS3: the mode-sized surface's depth buffer"); rsxAddressToOffset(b, &s_depth); }   /* fits any mode */
         }
+        s_pitch = p;
         tw = w; th = h; t_pitch = p; t_off = s_off; t_depth = s_depth; t_mem = s_mem;
         out_x = (u32)(ox + 0.5f); out_y = (u32)(oy + 0.5f);
-        out_w = (u32)((float)w * sc + 0.5f); out_h = (u32)((float)h * sc + 0.5f);
+        out_w = (u32)((float)w * scx + 0.5f); out_h = (u32)((float)h * sc + 0.5f);
         if (out_x + out_w > disp_w) out_w = disp_w - out_x;
         if (out_y + out_h > disp_h) out_h = disp_h - out_y;
         small = 1;
         bars = 2;
     } else {
         tw = disp_w; th = disp_h; t_pitch = pitch; t_off = rt_off; t_depth = depth_off; t_mem = rt_mem;
-        if (aa_mode) { t_pitch = aa_pitch; t_off = aa_off; t_depth = aa_depth; }
         small = 0;
     }
-    aa_on = !small && aa_mode;
+    if (aa_mode) { t_pitch = aa_pitch; t_off = aa_off; t_depth = aa_depth; }
+    aa_on = aa_mode != 0;
     sx0 = 0; sy0 = 0; sx1 = (int)tw; sy1 = (int)th;
     set_surface();
+    if (aa_on) {                        /* the other mode's picture is there, at another width */
+        rsxSetClearColor(ctx, 0);
+        rsxClearSurface(ctx, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A | GCM_CLEAR_Z | GCM_CLEAR_S);
+        pending = 1;
+    }
     rt_log("gfx: drawing to %ux%u%s", tw, th, small ? ", scaled to the display at present" : "");
 }
 
@@ -647,6 +668,7 @@ static void present_scaled(u32 fb) {
         sf.width = (u16)disp_w; sf.height = (u16)disp_h;
         rsxSetSurface(ctx, &sf);
         aa_control(0);
+        for (i = 0; i < 8; i++) rsxSetViewportClip(ctx, (u8)i, (u16)disp_w, (u16)disp_h);    /* the clear keeps to it: with the mode's own, the race stayed in the bars */
         rsxSetScissor(ctx, 0, 0, (u16)disp_w, (u16)disp_h);
         rsxSetColorMask(ctx, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
         rsxSetClearColor(ctx, 0xFF000000u);
@@ -662,10 +684,10 @@ static void present_scaled(u32 fb) {
     sc.ratioX = rsxGetFixedSint32((float)tw / (float)out_w);
     sc.ratioY = rsxGetFixedSint32((float)th / (float)out_h);
     sc.inW = (u16)tw; sc.inH = (u16)th;
-    sc.pitch = (u16)t_pitch;
+    sc.pitch = (u16)s_pitch;
     sc.origin = GCM_TRANSFER_ORIGIN_CENTER;
     sc.interp = GCM_TRANSFER_INTERPOLATOR_LINEAR;
-    sc.offset = t_off;
+    sc.offset = s_off;
     sc.inX = 0; sc.inY = 0;
     memset(&su, 0, sizeof su);
     su.format = GCM_TRANSFER_SURFACE_FORMAT_A8R8G8B8;
@@ -1025,7 +1047,10 @@ void gfx_present(int vsync) {
      * RSX has finished the frame before this one. */
     ts_stamp(ts_index(frames, 1));      /* the frame's draws are done */
     if (flip_late && frames) gcmSetWaitFlip(ctx);       /* the frame before is on screen, so this buffer is not */
-    if (small) present_scaled(cur_fb);
+    if (small) {
+        if (aa_on) scale_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, aa_off, aa_pitch, aa_sx, aa_sy, s_off, s_pitch, 1, 1, tw, 0, th);
+        present_scaled(cur_fb);
+    }
     else if (aa_on) scale_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, aa_off, aa_pitch, aa_sx, aa_sy, color_off[cur_fb], pitch, 1, 1, disp_w, 0, disp_h);
     else copy_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, color_off[cur_fb], rt_off, 0, disp_h);
     gcmSetFlip(ctx, cur_fb);

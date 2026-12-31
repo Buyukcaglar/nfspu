@@ -145,6 +145,7 @@ int main(int argc, char **argv) {
     {                                                  /* debug aids */
         if (getenv("NFS5_BENCH_FRAMES")) rt_bench_frames = (uint32_t)atoi(getenv("NFS5_BENCH_FRAMES"));   /* core.c: records after N race frames */
         if (getenv("NFS5_FIXCLOCK")) { rt_fixclock = 1; if (atoi(getenv("NFS5_FIXCLOCK")) >= 10) rt_fixclock_fps = atoi(getenv("NFS5_FIXCLOCK")); }   /* frame-locked game clock (core.c); a number: its frame rate */
+        { extern int thrash_screen_shapes, gfx_tv43; thrash_screen_shapes = getenv("NFS5_SHAPES") != NULL; gfx_tv43 = getenv("NFS5_TV43") != NULL; }    /* test aid: the PS3's 16:9 / 4:3 option */
         { extern int thrash_worker_on; if (getenv("NFS5_WORKER")) thrash_worker_on = atoi(getenv("NFS5_WORKER")) != 0; }   /* driver worker (thrash.c) */
         if (getenv("NFS5_PAR_SOUND")) rt_par_sound = atoi(getenv("NFS5_PAR_SOUND")) != 0;   /* sound mixer beside the game thread (sched.c) */
         if (getenv("NFS5_VJOB") && atoi(getenv("NFS5_VJOB"))) thrash_vjob = &thrash_vjob_cpu;   /* vertex jobs, run at once (testing the PS3's SPU path) */

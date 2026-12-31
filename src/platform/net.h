@@ -14,7 +14,7 @@ enum { PN_OK, PN_EINUSE, PN_EREFUSED, PN_ERESET, PN_ENOTCONN, PN_EOTHER };
 int pn_init(void);                      /* 1 when the network can be used */
 int pn_socket(int tcp);                 /* a non-blocking socket, or PN_ERR */
 void pn_close(int s);
-int pn_bind(int s, uint32_t ip, uint16_t port, int reuse);
+int pn_bind(int s, uint32_t ip, uint16_t port, int reuse);  /* reuse -1: on Windows no other socket gets the port, at any address */
 int pn_broadcast(int s);                /* allow sending to 255.255.255.255 */
 int pn_nodelay(int s);
 int pn_listen(int s, int backlog);

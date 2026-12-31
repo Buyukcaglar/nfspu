@@ -1,6 +1,6 @@
 # Features
 
-What the port does on each platform, as of v1.0.3. The game program is Verok's patch v1.0.6, so
+What the port does on each platform, as of v1.0.4. The game program is Verok's patch v1.0.6, so
 everything the patch brings to the game (widescreen, its fixes) is Verok's work and comes with it.
 
 ## Picture
@@ -14,6 +14,9 @@ everything the patch brings to the game (widescreen, its fixes) is Verok's work 
 | Anti-aliasing (`antialias`) | 2, 4 or 8 samples, 4 by default | 2 or 4, off by default | 4 samples |
 | Mipmaps, anisotropic filtering | yes, up to 16x | yes, up to 16x | mipmaps |
 
+- **4:3 TVs (PS3):** options > graphics > settings > screen size chooses 16:9 or 4:3 (also `aspect` in
+  `port.txt`). With 480 or 576 lines, 4:3 fills a 4:3 TV in races, menus and films, without stretching; with
+  720 or 1080 lines it is the middle of the picture.
 - **Graphics settings:** the game's own hardware test sees a fast machine and picks its top class: car
   detail, chrome, effects, sky, lens flare and view distance at their highest.
 - **Renderer:** the game's THRASH driver is replaced by a native one (OpenGL 2.1, RSX, GXM). Whatever
@@ -42,6 +45,10 @@ everything the patch brings to the game (widescreen, its fixes) is Verok's work 
   `wheel_own_spring = 0` lets the port work out the centring force instead of the wheel's driver. Wheels and controllers show
   by their own names in the Controllers menu. Axes that read 0 until they first report (some wheels on
   Windows) are waited for, so the pedals are not taken as pressed.
+- **H-pattern shifters (Windows):** with the manual gearbox chosen in the game, the car takes the gear the
+  lever is in; between gears for a second is neutral. Logitech's shifter on a G29 or G923 (PlayStation version)
+  is found by itself; `wheel_gears` names the buttons of others.
+- **Rev lights (Windows):** on a Logitech G27, G29 or G923 (PlayStation version); `wheel_lights = 0` turns them off.
 - **Other joysticks (Windows):** flight sticks and HOTAS: any of their first six axes can be bound.
 - **Typing:** player names with the keyboard on Windows (punctuation and the number pad too, so IP
   addresses can be typed) and with the system keyboard on the consoles.

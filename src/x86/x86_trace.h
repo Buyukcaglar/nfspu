@@ -16,6 +16,22 @@ void x86_trace_enter(struct Cpu *c, unsigned int addr);   /* the same, as a func
         x86_trace_ring[p_ & (X86_TRACE_N - 1u)] = (a);                                     \
         if (__builtin_expect(x86_enter_all | !(p_ & 63u), 0)) x86_enter_slow(c, (a));      \
     } while (0)
+/* Hooks at the entry of guest functions: the list of screen sizes on the PS3 (thrash.c, #8; on the PC for tests).
+ * The address is a constant at each entry, so only these functions have a call. Functions whose ECX is a parameter
+ * hand it over; the r_ecx here lets the others compile. */
+#if !defined(__vita__)
+static const unsigned int r_ecx __attribute__((unused)) = 0;
+void rt_list_text(struct Cpu *c, unsigned int ecx);
+void rt_list_load(unsigned int ecx);
+void rt_size_send(unsigned int ecx);
+#define X86_ENTER_HOOK(a) do {                                                              \
+        if (__builtin_constant_p(a) && (a) == 0x4b8b70u) { c->r[4] = r_esp; rt_list_text(c, r_ecx); } \
+        if (__builtin_constant_p(a) && (a) == 0x4b8e00u) rt_list_load(r_ecx);               \
+        if (__builtin_constant_p(a) && (a) == 0x4bc850u) rt_size_send(r_ecx);               \
+    } while (0)
+#else
+#define X86_ENTER_HOOK(a) ((void)0)
+#endif
 /* The form for translated functions, whose ESP is a local. On the PS3 the entry is only a test of the
  * flag: a host thread sets it twice a millisecond (plat_ps3.c), which paces the scheduling points,
  * and the ring holds only the entries that took the slow path. */
@@ -35,10 +51,11 @@ static inline __attribute__((always_inline)) void x86_code_pf(int n) {
 #else
 #define X86_PF(a)
 #endif
-#define X86_ENTERR(a) do { X86_PF(a) if (__builtin_expect(x86_enter_all, 0)) { c->r[4] = r_esp; x86_enter_paced(c, (a)); } } while (0)
+#define X86_ENTERR(a) do { X86_ENTER_HOOK(a); X86_PF(a) if (__builtin_expect(x86_enter_all, 0)) { c->r[4] = r_esp; x86_enter_paced(c, (a)); } } while (0)
 void x86_enter_paced(struct Cpu *c, unsigned int addr);
 #else
 #define X86_ENTERR(a) do {                                                                 \
+        X86_ENTER_HOOK(a);                                                                 \
         unsigned int p_ = ++x86_trace_pos;                                                 \
         x86_trace_ring[p_ & (X86_TRACE_N - 1u)] = (a);                                     \
         if (__builtin_expect(x86_enter_all | !(p_ & 63u), 0)) { c->r[4] = r_esp; x86_enter_slow(c, (a)); } \

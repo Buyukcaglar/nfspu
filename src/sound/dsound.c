@@ -30,6 +30,8 @@ typedef struct Buf {
     int used, refs, primary, playing, loop;
     uint32_t channels, bits, rate, freq;
     uint32_t pos, frac;                 /* play position in frames, and its 16-bit fraction */
+    uint32_t lock_end, wend;            /* frames: the end of the game's lock, and of what it has written so far */
+    int written;
     int32_t vol, pan;                   /* 1/100 dB, as the game sets them */
     float gl, gr;
 } Buf;
@@ -37,6 +39,12 @@ static Buf g_buf[MAX_BUFS];
 static uint32_t g_vt_ds, g_vt_buf, g_rate;
 static int g_open, g_null;
 static uint32_t g_null_t0, g_null_pushed;
+
+/* The buffers and the output belong to whoever holds this: the run-token holder inside the calls below and in
+ * dsound_pump, or the feeder (dsound_feed), which only tries. */
+static volatile int g_lock;
+static void lock(void) { uint32_t n = 0; while (__sync_lock_test_and_set(&g_lock, 1)) if (++n > 2000u) plat_sleep_ms(1); }
+static void unlock(void) { __sync_lock_release(&g_lock); }
 
 static void device(uint32_t rate) {
     if (g_open && rate == g_rate) return;
@@ -102,10 +110,20 @@ void dsound_tick(uint64_t now_us) {
     dsound_pump();
 }
 
-void dsound_pump(void) {
+static void mix_push(uint32_t n) {              /* the next n (at most CHUNK) frames to the output */
     static int32_t mix[CHUNK * 2];
     static int16_t out[CHUNK * 2];
-    uint32_t queued, target, n, i;
+    uint32_t i;
+    memset(mix, 0, n * 8u);
+    for (i = 0; i < MAX_BUFS; i++)
+        if (g_buf[i].used && g_buf[i].playing && !g_buf[i].primary) mix_buf(&g_buf[i], mix, n);
+    for (i = 0; i < n * 2u; i++) out[i] = (int16_t)(mix[i] > 32767 ? 32767 : mix[i] < -32768 ? -32768 : mix[i]);
+    rt_det_audio(out, n);
+    if (g_null) g_null_pushed += n; else audio_push(out, n);
+}
+
+static void pump(void) {
+    uint32_t queued, target, n;
     if (!g_open) return;
     target = g_rate * LATENCY_MS / 1000u;
     if (g_null) {
@@ -115,14 +133,43 @@ void dsound_pump(void) {
     } else queued = audio_queued();
     while (queued + 64u <= target) {
         n = target - queued > CHUNK ? CHUNK : target - queued;
-        memset(mix, 0, n * 8u);
-        for (i = 0; i < MAX_BUFS; i++)
-            if (g_buf[i].used && g_buf[i].playing && !g_buf[i].primary) mix_buf(&g_buf[i], mix, n);
-        for (i = 0; i < n * 2u; i++) out[i] = (int16_t)(mix[i] > 32767 ? 32767 : mix[i] < -32768 ? -32768 : mix[i]);
-        rt_det_audio(out, n);
-        if (g_null) g_null_pushed += n; else audio_push(out, n);
+        mix_push(n);
         queued += n;
     }
+}
+void dsound_pump(void) { lock(); pump(); unlock(); }
+
+/* While guest code runs long without a scheduling point (decoding a frame of a film) or the game waits in a
+ * host call (the display, the GPU), nobody above mixes, and after LATENCY_MS the output ran dry: the films
+ * between the eras stuttered (#10). The game itself writes about 100 ms ahead of the play position, so the
+ * host's audio thread (consoles) or a thread of its own (PC) goes on with that part when a quarter of the
+ * queue is gone. It never passes what the game has written: silence is better than old sound. */
+uint32_t dsound_fed;                    /* times it had to */
+void dsound_feed(void) {
+    uint32_t queued, target, n, i, any = 0;
+    if (!g_open || g_null || x86_det || __sync_lock_test_and_set(&g_lock, 1)) return;
+    if (g_open && !g_null) {
+        target = g_rate * LATENCY_MS / 1000u;
+        queued = audio_queued();
+        n = queued < target - target / 4u ? target - queued : 0;
+        for (i = 0; n && i < MAX_BUFS; i++) {
+            Buf *b = &g_buf[i];
+            uint32_t frames, left;
+            if (!b->used || !b->playing || b->primary) continue;
+            any = 1;
+            if (!b->loop) continue;
+            frames = b->size / (b->channels * b->bits / 8u);
+            if (!b->written || !frames) { n = 0; break; }
+            left = (b->wend + frames - b->pos % frames) % frames;       /* in its own rate: about */
+            left = (uint32_t)((uint64_t)left * g_rate / (b->freq ? b->freq : 1u));
+            if (left < n) n = left;
+        }
+        if (any && n >= 64u) {
+            dsound_fed++;
+            for (; n; n -= i) { i = n > CHUNK ? CHUNK : n; mix_push(i); }
+        }
+    }
+    unlock();
 }
 
 #define API(name) static void s_##name(Cpu *c)
@@ -155,7 +202,7 @@ API(b_GetCurrentPosition) {
     Buf *b = buf_of(ARG(0));
     uint32_t fb, frames, w;
     if (!b) RET(3, DSERR_INVALIDPARAM);
-    dsound_pump();
+    pump();
     fb = frame_bytes(b); frames = b->size / fb;
     if (!frames) frames = 1;
     w = b->playing ? (b->pos + b->rate / 100u) % frames : b->pos;       /* 10 ms ahead, as real cards had it */
@@ -177,7 +224,7 @@ API(b_GetFormat) {
 API(b_GetVolume) { Buf *b = buf_of(ARG(0)); if (b) ST32(ARG(1), (uint32_t)b->vol); RET(2, b ? DS_OK : DSERR_INVALIDPARAM); }
 API(b_GetPan) { Buf *b = buf_of(ARG(0)); if (b) ST32(ARG(1), (uint32_t)b->pan); RET(2, b ? DS_OK : DSERR_INVALIDPARAM); }
 API(b_GetFrequency) { Buf *b = buf_of(ARG(0)); if (b) ST32(ARG(1), b->freq); RET(2, b ? DS_OK : DSERR_INVALIDPARAM); }
-API(b_GetStatus) { Buf *b = buf_of(ARG(0)); dsound_pump(); if (b) ST32(ARG(1), b->playing ? (b->loop ? 5u : 1u) : 0); RET(2, b ? DS_OK : DSERR_INVALIDPARAM); }
+API(b_GetStatus) { Buf *b = buf_of(ARG(0)); pump(); if (b) ST32(ARG(1), b->playing ? (b->loop ? 5u : 1u) : 0); RET(2, b ? DS_OK : DSERR_INVALIDPARAM); }
 API(b_Initialize) { RET(3, DS_OK); }
 API(b_Lock) {                                   /* this, offset, bytes, ptr1, len1, ptr2, len2, flags */
     Buf *b = buf_of(ARG(0));
@@ -187,6 +234,7 @@ API(b_Lock) {                                   /* this, offset, bytes, ptr1, le
     if (flags & 2) n = b->size;
     if (off >= b->size || n > b->size) RET(8, DSERR_INVALIDPARAM);
     first = n < b->size - off ? n : b->size - off;
+    b->lock_end = (off + n) % b->size / frame_bytes(b);
     ST32(ARG(3), b->data + off); ST32(ARG(4), first);
     if (ARG(5)) ST32(ARG(5), n > first ? b->data : 0);
     if (ARG(6)) ST32(ARG(6), n - first);
@@ -211,7 +259,7 @@ API(b_SetVolume) { Buf *b = buf_of(ARG(0)); if (b) { b->vol = (int32_t)ARG(1); g
 API(b_SetPan) { Buf *b = buf_of(ARG(0)); if (b) { b->pan = (int32_t)ARG(1); gains(b); } RET(2, b ? DS_OK : DSERR_INVALIDPARAM); }
 API(b_SetFrequency) { Buf *b = buf_of(ARG(0)); if (b) b->freq = ARG(1) ? ARG(1) : b->rate; RET(2, b ? DS_OK : DSERR_INVALIDPARAM); }
 API(b_Stop) { Buf *b = buf_of(ARG(0)); if (b) b->playing = 0; RET(1, b ? DS_OK : DSERR_INVALIDPARAM); }
-API(b_Unlock) { RET(5, DS_OK); }
+API(b_Unlock) { Buf *b = buf_of(ARG(0)); if (b) { b->wend = b->lock_end; b->written = 1; } RET(5, DS_OK); }
 API(b_Restore) { RET(1, DS_OK); }
 
 /* ---- IDirectSound ------------------------------------------------------------------------ */
@@ -265,21 +313,27 @@ API(d_GetSpeakerConfig) { ST32(ARG(1), 4); RET(2, DS_OK); }
 API(d_SetSpeakerConfig) { RET(2, DS_OK); }
 API(d_Initialize) { RET(2, DS_OK); }
 
+/* the calls that touch what the feeder reads */
+#define LOCKED(name) static void l_##name(Cpu *c) { lock(); s_##name(c); unlock(); }
+LOCKED(b_Release) LOCKED(b_GetCurrentPosition) LOCKED(b_GetStatus) LOCKED(b_Lock)
+LOCKED(b_Play) LOCKED(b_SetCurrentPosition) LOCKED(b_SetFormat) LOCKED(b_SetFrequency)
+LOCKED(b_Stop) LOCKED(b_Unlock) LOCKED(d_Release) LOCKED(d_CreateSoundBuffer)
+
 static uint32_t vtable(const X86Fn *f, const char *const *names, uint32_t n) {
     uint32_t v = galloc(4u * n), i;
     for (i = 0; i < n; i++) ST32(v + 4u * i, rt_host_fn(f[i], names[i]));
     return v;
 }
 API(DirectSoundCreate) {
-    static const X86Fn ds[] = { s_d_QueryInterface, s_d_AddRef, s_d_Release, s_d_CreateSoundBuffer, s_d_GetCaps,
+    static const X86Fn ds[] = { s_d_QueryInterface, s_d_AddRef, l_d_Release, l_d_CreateSoundBuffer, s_d_GetCaps,
         s_d_DuplicateSoundBuffer, s_d_SetCooperativeLevel, s_d_Compact, s_d_GetSpeakerConfig, s_d_SetSpeakerConfig, s_d_Initialize };
     static const char *const dsn[] = { "DirectSound::QueryInterface", "DirectSound::AddRef", "DirectSound::Release",
         "DirectSound::CreateSoundBuffer", "DirectSound::GetCaps", "DirectSound::DuplicateSoundBuffer",
         "DirectSound::SetCooperativeLevel", "DirectSound::Compact", "DirectSound::GetSpeakerConfig",
         "DirectSound::SetSpeakerConfig", "DirectSound::Initialize" };
-    static const X86Fn bf[] = { s_b_QueryInterface, s_b_AddRef, s_b_Release, s_b_GetCaps, s_b_GetCurrentPosition, s_b_GetFormat,
-        s_b_GetVolume, s_b_GetPan, s_b_GetFrequency, s_b_GetStatus, s_b_Initialize, s_b_Lock, s_b_Play, s_b_SetCurrentPosition,
-        s_b_SetFormat, s_b_SetVolume, s_b_SetPan, s_b_SetFrequency, s_b_Stop, s_b_Unlock, s_b_Restore };
+    static const X86Fn bf[] = { s_b_QueryInterface, s_b_AddRef, l_b_Release, s_b_GetCaps, l_b_GetCurrentPosition, s_b_GetFormat,
+        s_b_GetVolume, s_b_GetPan, s_b_GetFrequency, l_b_GetStatus, s_b_Initialize, l_b_Lock, l_b_Play, l_b_SetCurrentPosition,
+        l_b_SetFormat, s_b_SetVolume, s_b_SetPan, l_b_SetFrequency, l_b_Stop, l_b_Unlock, s_b_Restore };
     static const char *const bfn[] = { "SoundBuffer::QueryInterface", "SoundBuffer::AddRef", "SoundBuffer::Release",
         "SoundBuffer::GetCaps", "SoundBuffer::GetCurrentPosition", "SoundBuffer::GetFormat", "SoundBuffer::GetVolume",
         "SoundBuffer::GetPan", "SoundBuffer::GetFrequency", "SoundBuffer::GetStatus", "SoundBuffer::Initialize",

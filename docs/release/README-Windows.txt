@@ -1,4 +1,4 @@
-Need for Speed: Porsche Unleashed - native Windows port, v1.0.3
+Need for Speed: Porsche Unleashed - native Windows port, v1.0.4
 https://github.com/Buyukcaglar/nfspu
 
 This program is translated from Verok's unofficial patch v1.0.6 for the game. Verok is the patch's
@@ -54,6 +54,9 @@ patch v1.0.6 (nfs5verok106.zip).
    wheel_rotation in USER\port.txt to it; the game's full lock is then at wheel_lock (default 270).
    Also there: wheel_force (strength, percent) and wheel_invert; the axes and buttons can be chosen
    there if they are not found by themselves. The Controllers menu shows the wheel by its own name.
+   H-pattern shifter: choose the manual gearbox in the game. Logitech's on a G29 or G923 (PlayStation
+   version) is found by itself; for others give its button numbers in wheel_gears. Between gears for a
+   second is neutral. wheel_lights = 0 turns the rev lights of a G27, G29 or G923 off.
 
 4. SAVES AND LOG
 

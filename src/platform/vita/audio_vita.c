@@ -57,6 +57,7 @@ static int audio_loop(SceSize args, void *argp) {
     plat_fp_setup();                    /* the game's mixing callbacks may run here */
     while (running) {
         uint32_t i;
+        dsound_feed();
         fill(out[b]);
         for (i = 0; i < 2 * GRAIN; i++) { int v = out[b][i] < 0 ? -out[b][i] : out[b][i]; if (v > peak) peak = v; }
         sceAudioOutOutput(port, out[b]);

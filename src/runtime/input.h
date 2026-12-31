@@ -78,6 +78,16 @@ void input_wheel_fx(const WheelFx *fx);
  * whose own effects cannot hold the game's (the PS3's constant force, updated every few ms). */
 float wheelfx_force(const WheelFx *fx, float pos, uint32_t now_ms);
 
+/* PC: an H-shifter (#11). 0: none, or not in use. Else 1, with the gear its lever is in: 1 up, -1 reverse, 0 between
+ * gears. port.txt wheel_gears names its buttons; ext: 0 when they were given there, else (found by itself) the extra
+ * buttons (InputPad.ext) that are its gears. */
+int input_gear(int *gear, uint32_t *ext);
+/* PC: a wheel's rev lights (#11). input_rev_lights: how many of the five steps are lit, 6 = all of them
+ * flashing; to be called at every tick of a race: without a call for a moment they go out.
+ * input_has_rev_lights: 1 while a wheel that has them is in use. */
+int input_has_rev_lights(void);
+void input_rev_lights(int n);
+
 /* The mouse (PC only; consoles report none). input_mouse_pos: 1 when it moved since the last call,
  * with its position as 0..1 across the game's picture (beyond that outside it). input_mouse_button:
  * the next queued button change (0 left, 1 right, 2 middle, 3 the first extra), 0 when none.

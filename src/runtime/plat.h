@@ -15,7 +15,7 @@ int plat_is_dir(const char *path);      /* 1 dir, 0 file, -1 missing */
 
 typedef struct PlatDir PlatDir;
 PlatDir *plat_opendir(const char *path);
-/* returns 0 at end; fills name, size, is_dir */
+/* returns 0 at end; fills name, size, is_dir (size NULL: only the name, much faster) */
 int plat_readdir(PlatDir *d, char *name, uint32_t namesz, uint32_t *size, int *is_dir);
 void plat_closedir(PlatDir *d);
 

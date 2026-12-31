@@ -66,7 +66,8 @@ int main(void) {
         g_log_api = stat(APP_DIR "/USER/trace", &st) == 0;
         g_log_net = stat(APP_DIR "/USER/nettrace", &st) == 0;
         if (stat(APP_DIR "/USER/prof", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/prof"); rt_prof_start(); }
-        { extern int rt_pcs_on; if (stat(APP_DIR "/USER/pcs", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/pcs"); rt_pcs_on = 1; } }
+        { extern int rt_pcs_on; if (stat(APP_DIR "/USER/pcs", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/pcs"); rt_pcs_on = 1; }
+          if (stat(APP_DIR "/USER/pcsmenu", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/pcsmenu"); rt_pcs_on = 2; } }
         if (stat(APP_DIR "/USER/smt_burn", &st) == 0) { extern int gfx_smt_burn; sysLv2FsUnlink(APP_DIR "/USER/smt_burn"); gfx_smt_burn = 1; }   /* gfx_ps3.c */
         if (stat(APP_DIR "/USER/carlog", &st) == 0) {   /* autopilot.h, one-shot; a number in the file: the long frame's ms */
             extern int autopilot_carlog_on; extern uint32_t autopilot_hitch_ms;
@@ -134,7 +135,8 @@ int main(void) {
     }
     {
         extern uint32_t rt_nat_ab[16];
-        extern int thrash_worker_on, gfx_smt_burn;
+        extern int thrash_worker_on, gfx_smt_burn, thrash_screen_shapes;
+        thrash_screen_shapes = !x86_det;    /* the screen size menu: 16:9 or 4:3 (thrash.c, #8) */
         {   /* USER/benchframes: kept until removed */
         FILE *bf = fopen(APP_DIR "/USER/benchframes", "r");
         if (bf) { unsigned v = 0; if (fscanf(bf, "%u", &v) == 1 && v <= 16384u) rt_bench_frames = v; fclose(bf); }

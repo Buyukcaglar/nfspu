@@ -106,34 +106,52 @@ static uint32_t automip_levels(uint32_t w, uint32_t h, uint32_t game_levels) {
  * alpha 0 or 255) keep their cut-outs: a texel is opaque when at least two of its four sources are,
  * with their average colour, so far trees and fences keep their shape under the game's alpha test
  * instead of fading out. Other textures (smoke, glows) average colour weighted by alpha, and alpha. */
+static uint64_t recip[1021];            /* x / w is x * recip[w] >> 32, exactly, for x < 2^18 and w <= 1020: no divisions */
+static void recip_init(void) {
+    uint32_t i;
+    if (!recip[1]) for (i = 1; i <= 1020; i++) recip[i] = 0x100000000ull / i + 1;
+}
 static void mip_down(const uint32_t *src, uint32_t w, uint32_t h, uint32_t *dst, int keyed) {
-    uint32_t W = w > 1 ? w >> 1 : 1, H = h > 1 ? h >> 1 : 1, x, y;
-    for (y = 0; y < H; y++)
-        for (x = 0; x < W; x++) {
-            uint32_t xs[2] = {x * 2, w > 1 ? x * 2 + 1 : x * 2}, ys[2] = {y * 2, h > 1 ? y * 2 + 1 : y * 2};
-            uint32_t r = 0, g = 0, b = 0, a = 0, wsum = 0, opaque = 0, i, j;
-            for (j = 0; j < 2; j++)
-                for (i = 0; i < 2; i++) {
-                    uint32_t c = src[ys[j] * w + xs[i]], al = c >> 24;
-                    uint32_t wt = keyed ? (al > 16 ? 1 : 0) : al;
-                    opaque += al > 16;
-                    r += ((c >> 16) & 255) * wt; g += ((c >> 8) & 255) * wt; b += (c & 255) * wt;
-                    a += al; wsum += wt;
-                }
+    const uint32_t W = w > 1 ? w >> 1 : 1, H = h > 1 ? h >> 1 : 1, right = w > 1;
+    uint32_t x, y;
+    recip_init();
+    for (y = 0; y < H; y++) {
+        const uint32_t *p = src + y * 2 * w, *q = h > 1 ? p + w : p;
+        for (x = 0; x < W; x++, p += 2, q += 2) {
+            const uint32_t c0 = p[0], c1 = p[right], c2 = q[0], c3 = q[right];
+            uint32_t r = 0, g = 0, b = 0, a = 0, wsum = 0, opaque = 0;
+            if ((c0 & c1 & c2 & c3) >> 24 == 255) {     /* the usual four, all opaque: the same result without the weights */
+                r = (c0 >> 16 & 255) + (c1 >> 16 & 255) + (c2 >> 16 & 255) + (c3 >> 16 & 255);
+                g = (c0 >> 8 & 255) + (c1 >> 8 & 255) + (c2 >> 8 & 255) + (c3 >> 8 & 255);
+                b = (c0 & 255) + (c1 & 255) + (c2 & 255) + (c3 & 255);
+                *dst++ = 0xFF000000u | ((r + 2) >> 2) << 16 | ((g + 2) >> 2) << 8 | (b + 2) >> 2;
+                continue;
+            }
+            if (!((c0 | c1 | c2 | c3) >> 24)) { *dst++ = 0; continue; }
+#define ONE(c) do { const uint32_t al = (c) >> 24, wt = keyed ? al > 16 : al; opaque += al > 16; a += al; wsum += wt; \
+                    r += ((c) >> 16 & 255) * wt; g += ((c) >> 8 & 255) * wt; b += ((c) & 255) * wt; } while (0)
+            ONE(c0); ONE(c1); ONE(c2); ONE(c3);
+#undef ONE
             if (keyed) a = opaque >= 2 ? 255 : 0;
             else a = (a + 2) / 4;
-            dst[y * W + x] = wsum ? (a << 24) | ((r + wsum / 2) / wsum) << 16 | ((g + wsum / 2) / wsum) << 8 | ((b + wsum / 2) / wsum)
-                                  : 0;
+            if (wsum) {
+                const uint64_t m = recip[wsum];
+                const uint32_t half = wsum / 2;
+                *dst++ = a << 24 | (uint32_t)((r + half) * m >> 32) << 16 | (uint32_t)((g + half) * m >> 32) << 8 | (uint32_t)((b + half) * m >> 32);
+            } else *dst++ = 0;
         }
+    }
 }
 
 static struct {
     int ready;
     uint32_t W, H, bits;                /* the current mode, as the game sees it */
     uint32_t DW, DH;                    /* the display */
+    uint32_t nmodes, LN;                /* display modes offered, 0 included; the largest one's pixels */
     uint32_t PW, PH;                    /* the surface drawn to: the display, or the mode when it is smaller */
+    float scx;                          /* sc across: another than down only where pixels are not square (480 and 576 lines, #8) */
     float sc, ox, oy;                   /* mode -> surface: scaled to fit, centred (1 and 0 with a mode-sized surface) */
-    float shown;                        /* mode -> display scale */
+    float shownx, shown;                /* mode -> display scale */
     int scaled;                         /* not the identity */
     /* Display column / row -> the mode pixel it starts in and that pixel's share of it (0..256; the
      * rest is the next one's), or ~0 outside the picture. Software frames are scaled by area: at a
@@ -176,7 +194,7 @@ static struct {
 
 /* The state drawing a vertex needs (see vertex_wf), taken from T when a primitive is drawn. */
 typedef struct {
-    float ox, oy, sc, bias;
+    float ox, oy, scx, sc, bias;
     int scaled, flat, fog;              /* fog: 0 none, 1 by depth (alpha table), 2 by rhw */
     const uint8_t *fz, *fr;
     uint32_t fz0;
@@ -220,7 +238,7 @@ void gfx_viewport_note(int x0, int y0, int x1, int y1);   /* gfx_vita.c: the gam
 #endif
 /* ---- batching --------------------------------------------------------------------- */
 /* a rectangle of the mode in display pixels */
-static int px_x(int x) { return (int)(T.ox + (float)x * T.sc + 0.5f); }
+static int px_x(int x) { return (int)(T.ox + (float)x * T.scx + 0.5f); }
 static int px_y(int y) { return (int)(T.oy + (float)y * T.sc + 0.5f); }
 static void viewport(int x0, int y0, int x1, int y1) {
     VP_NOTE(px_x(x0), px_y(y0), px_x(x1), px_y(y1));
@@ -333,11 +351,11 @@ static void flush(void) {
             /* the checks below read the vertices: wait for them (menus, the drawing log) */
             static int dl = -1;
             if (dl < 0) dl = getenv("NFS5_DRAWLOG") != NULL;
-            if ((!T.bstate.linear && T.sc != 1.0f) || T.bstate.address == GFX_ADDR_WRAP || T.bstate.address_v == GFX_ADDR_WRAP || dl) vj_sync();
+            if ((!T.bstate.linear && (T.sc != 1.0f || T.scx != 1.0f)) || T.bstate.address == GFX_ADDR_WRAP || T.bstate.address_v == GFX_ADDR_WRAP || dl) vj_sync();
             gfx_rhw_hint = vj_mx + 1u;
         } else if (bt_n == T.nbatch) gfx_rhw_hint = bt_mx + 1u;
         draw_log();
-        if (!T.bstate.linear && T.sc != 1.0f && whole_texture_tris()) T.bstate.linear = 1;
+        if (!T.bstate.linear && (T.sc != 1.0f || T.scx != 1.0f) && whole_texture_tris()) T.bstate.linear = 1;
         if ((T.bstate.address == GFX_ADDR_WRAP || T.bstate.address_v == GFX_ADDR_WRAP) && T.bstate.tex
             && (T.bstate.linear || T.bstate.mip) && (bt_n == T.nbatch ? !bt_uv : uv_inside_unit()))
             T.bstate.address = T.bstate.address_v = GFX_ADDR_CLAMP;
@@ -486,7 +504,7 @@ static inline void raw_vertex(GfxVertex *o, uint32_t a) {
 }
 
 static inline void fix_vertex(GfxVertex *o) {
-    if (T.scaled) { o->x = T.ox + o->x * T.sc; o->y = T.oy + o->y * T.sc; }
+    if (T.scaled) { o->x = T.ox + o->x * T.scx; o->y = T.oy + o->y * T.sc; }
     if (T.depth_bias != 0.0f) o->z += T.depth_bias;
 }
 
@@ -558,7 +576,7 @@ static uint32_t bytes_per_pixel(uint32_t f) {
     return f == PIX_A8R8G8B8 ? 4 : f == PIX_R8G8B8 ? 3 : f == PIX_P8 ? 1 : 2;
 }
 
-static uint32_t expand(uint32_t f, uint32_t a, uint32_t pal) {
+static inline __attribute__((always_inline)) uint32_t expand(uint32_t f, uint32_t a, uint32_t pal) {
     uint32_t p, r, g, b, al;
     switch (f) {
     case PIX_A8R8G8B8: return LD32(a);
@@ -583,24 +601,59 @@ static uint32_t expand(uint32_t f, uint32_t a, uint32_t pal) {
  * into the visible texels beside them, which drew thin coloured lines along cut-out edges (the menu
  * buttons' end caps). Each transparent texel next to visible ones takes their average colour, still
  * transparent, so filtering only blends in colours that belong there. */
+/* a visible texel (the game's alpha test drops alpha 16 and below) as four 16-bit sums: count, r, g, b */
+static inline uint64_t texel_sum(uint32_t c) {
+    const uint64_t v = 1ull << 48 | (uint64_t)(c & 0xFF0000u) << 16 | (uint64_t)(c & 0xFF00u) << 8 | (c & 0xFFu);
+    return v & (0 - (uint64_t)(c >> 24 > 16));
+}
 static void bleed(uint32_t *p, uint32_t w, uint32_t h) {
+    uint64_t *mem, *up, *at, *dn, *t;   /* the sums of the rows y-1, y and y+1, with an empty column on each side */
     uint32_t x, y;
-    for (y = 0; y < h; y++)
-        for (x = 0; x < w; x++) {
-            uint32_t *q = p + y * w + x, r = 0, g = 0, b = 0, n = 0;
-            int dx, dy;
-            if (*q >> 24) continue;
-            for (dy = -1; dy <= 1; dy++)
-                for (dx = -1; dx <= 1; dx++) {
-                    uint32_t c;
-                    if ((!dx && !dy) || (y == 0 && dy < 0) || (y + 1 == h && dy > 0) || (x == 0 && dx < 0) || (x + 1 == w && dx > 0)) continue;
-                    c = q[dy * (int)w + dx];
-                    if ((c >> 24) <= 16) continue;      /* the game's alpha test drops these too */
-                    r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF; n++;
-                }
-            if (n) *q = (r / n) << 16 | (g / n) << 8 | (b / n);
-            else *q &= 0u;                              /* inner transparent texels: black, never seen */
+    for (x = 0; x < w * h; x++) if (!(p[x] >> 24)) break;
+    if (x == w * h) return;                             /* nothing transparent: most textures */
+    recip_init();
+    mem = (uint64_t *)calloc(3u * (w + 2), sizeof *mem);
+    up = mem + 1; at = up + w + 2; dn = at + w + 2;
+    for (x = 0; x < w; x++) at[x] = texel_sum(p[x]);
+    for (y = 0; y < h; y++, p += w) {
+        uint64_t a, b, c;                               /* the columns x-1, x and x+1 */
+        if (y + 1 < h) for (x = 0; x < w; x++) dn[x] = texel_sum(p[w + x]);
+        else memset(dn, 0, w * sizeof *dn);
+        a = 0; b = up[0] + at[0] + dn[0];
+        for (x = 0; x < w; x++, a = b, b = c) {
+            c = up[x + 1] + at[x + 1] + dn[x + 1];
+            if (!(p[x] >> 24)) {
+                const uint64_t v = a + b + c;
+                if (v) {                                /* its visible neighbours' average */
+                    const uint64_t m = recip[v >> 48];
+                    p[x] = (uint32_t)((v >> 32 & 0xFFFF) * m >> 32) << 16 | (uint32_t)((v >> 16 & 0xFFFF) * m >> 32) << 8 | (uint32_t)((v & 0xFFFF) * m >> 32);
+                } else p[x] = 0;                        /* inner transparent texels: black, never seen */
+            }
         }
+        t = up; up = at; at = dn; dn = t;
+    }
+    free(mem);
+}
+
+/* a level's texels as ARGB: the format is known outside the loop */
+static void expand_all(uint32_t f, uint32_t a, uint32_t pal, uint32_t *d, uint32_t n) {
+    uint32_t i;
+#define ALL(F, S) for (i = 0; i < n; i++) d[i] = expand(F, a + i * (S), pal)
+    switch (f) {
+    case PIX_A8R8G8B8: ALL(PIX_A8R8G8B8, 4); break;
+    case PIX_R8G8B8: ALL(PIX_R8G8B8, 3); break;
+    case PIX_P8:
+        if (pal && n > 512) {
+            uint32_t t[256];
+            for (i = 0; i < 256; i++) t[i] = 0xFF000000u | (LD32(pal + 4 * i) & 0xFFFFFFu);
+            for (i = 0; i < n; i++) d[i] = t[LD8(a + i)];
+        } else ALL(PIX_P8, 1);
+        break;
+    case PIX_R4G4B4: ALL(PIX_R4G4B4, 2); break;
+    case PIX_R5G6B5: ALL(PIX_R5G6B5, 2); break;
+    default: ALL(f, 2); break;          /* A1R5G5B5 */
+    }
+#undef ALL
 }
 
 static void tex_upload(Tex *t, uint32_t pixels, uint32_t pal) {
@@ -608,7 +661,7 @@ static void tex_upload(Tex *t, uint32_t pixels, uint32_t pal) {
     uint32_t *buf = (uint32_t *)malloc((size_t)w * h * 4), i, n;
     for (level = 0; level < t->levels && w && h; level++) {
         n = w * h;
-        for (i = 0; i < n; i++) buf[i] = expand(t->format, off + i * bpp, pal);
+        expand_all(t->format, off, pal, buf, n);
         bleed(buf, w, h);
         if (!level && getenv("NFS5_TEXDUMP")) {   /* debug aid: each upload as tex_<id>_<fmt>.bmp, 32-bit with alpha */
             char name[64];
@@ -659,6 +712,77 @@ static void tex_free_all(void) {
 }
 
 /* ---- device, descriptor, lock ----------------------------------------------------- */
+/* The TV's shape (PS3, #8; the NFS3, NFS4 and HP2 ports have the same option). The game's list of screen sizes, on its
+ * graphics settings page, offers two race modes shown as 16:9 and 4:3 instead of the one native mode. The race's view
+ * and HUD follow from the mode's size. A signal of 720 or 1080 lines is always 16:9: 4:3 is its middle. At 480 or 576
+ * lines the 720 columns fill a 4:3 TV as well as a 16:9 one, so pixels are not square there: the modes are as wide as
+ * the picture would be with square pixels, and T.scx squeezes them into the display's columns. If the console itself
+ * is set to a 4:3 TV, 16:9 is letterboxed. The choice is kept in port.txt, aspect; the game's setting follows it. */
+int thrash_screen_shapes;               /* the platform offers it */
+int gfx_tv43;                           /* the console is set to a 4:3 TV */
+static int shape43;                     /* 4:3 chosen */
+#define RES_W 0x657a48u                 /* the game's settings: the race's size and depth */
+#define RES_H 0x657a4cu
+#define RES_BPP 0x657a50u
+static int sd_display(void) { return T.DH <= 576 && T.DW * 9u < T.DH * 16u; }
+static uint32_t shape_w(int s43) {
+    if (!thrash_screen_shapes || (!s43 && !sd_display())) return T.DW;
+    if (s43 && T.DH <= 480) return 642;         /* the list and the race take only modes wider than the menus' 640 */
+    return ((s43 ? T.DH * 4u / 3u : T.DH * 16u / 9u) + 1u) & ~1u;
+}
+/* the display columns a square's side takes, for one line of its height */
+static float pixel_width(void) {
+    float tv = shape43 || gfx_tv43 ? 4.0f / 3.0f : 16.0f / 9.0f;
+    return thrash_screen_shapes && sd_display() ? (float)T.DW / (float)T.DH / tv : 1.0f;
+}
+static void shapes_setup(void) {
+    if (!sd_display() && T.DW * 3u <= T.DH * 4u) { thrash_screen_shapes = 0; return; }     /* a 4:3 display already */
+    T.nmodes = 4;
+    if (shape_w(0) * T.DH > T.LN) T.LN = shape_w(0) * T.DH;
+    shape43 = !strcmp(rt_cfg_str("aspect", "16:9"), "4:3");
+    rt_log("thrash: screen %s; race modes %ux%u and %ux%u%s", shape43 ? "4:3" : "16:9", shape_w(0), T.DH, shape_w(1), T.DH,
+           gfx_tv43 ? "; the console is set to a 4:3 TV" : "");
+}
+/* The list of screen sizes, an object of the game's: its table of functions, the entry chosen (the player's saved
+ * settings have it by number). The three hooks are in x86_trace.h; ecx: the object. */
+#define SIZE_LIST_VT 0x5b5354u
+#define LIST_CHOICE 0x18u
+static uint32_t size_list;
+static int list_loaded;                 /* the choice was just made by the game or a saved player, not in the menu */
+void rt_list_text(Cpu *c, uint32_t ecx) {       /* a text goes into a list; this one's (0x4bc710) are "%d x %d x %d" */
+    uint32_t s = LD32(ESP + 4), w, h, b;
+    if (!thrash_screen_shapes || LD32(ESP) != 0x4bc7d4u) return;
+    size_list = ecx; list_loaded = 1;
+    if (sscanf((const char *)X86_PTR(s), "%u x %u x %u", &w, &h, &b) == 3) strcpy((char *)X86_PTR(s), w == shape_w(1) ? "4:3" : "16:9");
+}
+void rt_list_load(uint32_t ecx) { if (thrash_screen_shapes && ecx == size_list) list_loaded = 1; }     /* from the player's file (0x4b8e00) */
+void rt_size_send(uint32_t ecx) {       /* to the settings, as a race starts (0x4bc850) */
+    if (thrash_screen_shapes && LD32(ecx) == SIZE_LIST_VT) ST32(ecx + LIST_CHOICE, (uint32_t)shape43);
+}
+static void set_mode(uint32_t w, uint32_t h);
+/* at every flip: port.txt's shape goes into the list and the settings, a new choice in the list into port.txt */
+static void shape_sync(void) {
+    uint32_t w = LD32(RES_W), n;
+    if (size_list && LD32(size_list) == SIZE_LIST_VT && (n = LD32(size_list + LIST_CHOICE)) != (uint32_t)shape43) {
+        if (list_loaded || n > 1) ST32(size_list + LIST_CHOICE, (uint32_t)shape43);
+        else {
+            shape43 = (int)n;
+            rt_log("thrash: screen %s chosen", shape43 ? "4:3" : "16:9");
+            rt_cfg_save("aspect", shape43 ? "4:3" : "16:9");
+            if (!rt_race_display && sd_display()) {     /* the menus change shape too */
+                drain();
+                set_mode(T.W, T.H);
+                viewport(T.vx, T.vy, T.vx + T.vw, T.vy + T.vh);
+            }
+        }
+    }
+    list_loaded = 0;
+    if (w && (w != shape_w(shape43) || LD32(RES_H) != T.DH || LD32(RES_BPP) != 32)) {
+        rt_log("thrash: race size %ux%u in the settings, set to %ux%u", w, LD32(RES_H), shape_w(shape43), T.DH);
+        ST32(RES_W, shape_w(shape43)); ST32(RES_H, T.DH); ST32(RES_BPP, 32);
+    }
+}
+
 static void setup(void) {
     static const char name[] = "Native thrash", author[] = "nfspu port";
     uint32_t i;
@@ -666,7 +790,7 @@ static void setup(void) {
     T.ready = 1;
     gfx_open(&T.DW, &T.DH);
     T.PW = T.DW; T.PH = T.DH;
-    T.W = T.PW; T.H = T.PH; T.sc = 1; T.ox = T.oy = 0; T.scaled = 0;
+    T.W = T.PW; T.H = T.PH; T.sc = T.scx = 1; T.ox = T.oy = 0; T.scaled = 0;
     T.index_size = 4;
     T.vertex_size = 32;
     T.version = 107;
@@ -692,10 +816,13 @@ static void setup(void) {
      * setting: the game's "screen size" option lists only modes wider than 640 (tools/bake_patch.py),
      * so it offers the native one, also to players saved before. Both have 32 bits: the game's
      * own defaults allow the best textures only when the menus run in 32 bits. */
-    T.modes = galloc(3 * 40);
-    for (i = 1; i < 3; i++) {
+    T.nmodes = 3;
+    T.LN = T.DW * T.DH;
+    if (thrash_screen_shapes) shapes_setup();
+    T.modes = galloc(T.nmodes * 40);
+    for (i = 1; i < T.nmodes; i++) {
         uint32_t m = T.modes + 40 * i;
-        ST32(m, i == 2 ? 640 : T.DW); ST32(m + 4, i == 2 ? 480 : T.DH);
+        ST32(m, i == 2 ? 640 : shape_w(i == 3)); ST32(m + 4, i == 2 ? 480 : T.DH);
         ST32(m + 8, 32); ST32(m + 12, PIX_A8R8G8B8);
         ST32(m + 16, 1); ST32(m + 20, 3); ST32(m + 24, 3);
     }
@@ -710,7 +837,7 @@ static void setup(void) {
     ST32(T.desc + 40, 0);
     ST32(T.desc + 44, 20); ST32(T.desc + 48, T.fmt_states);
     ST32(T.desc + 52, 4); ST32(T.desc + 56, T.unknowns);
-    ST32(T.desc + 60, 3); ST32(T.desc + 64, T.modes);
+    ST32(T.desc + 60, T.nmodes); ST32(T.desc + 64, T.modes);
     ST32(T.desc + 68, 1);
     memcpy(X86_PTR(T.desc + 76), name, sizeof name);
     ST32(T.desc + 112, 256u << 20); ST32(T.desc + 116, 256u << 20);
@@ -734,10 +861,10 @@ static uint32_t lock_format(void) { return T.bits == 16 ? PIX_R5G6B5 : PIX_A8R8G
 static void dirty(void) { T.shadow_ok = 0; }
 
 /* The span of mode pixels display pixel i covers: where it starts and how much of it is that pixel. */
-static void area_map(uint32_t *map, uint16_t *wt, uint32_t n, float o, uint32_t size) {
+static void area_map(uint32_t *map, uint16_t *wt, uint32_t n, float o, float sc, uint32_t size) {
     uint32_t i;
     for (i = 0; i < n; i++) {
-        float a = ((float)i - o) / T.sc, b = ((float)i + 1.0f - o) / T.sc, f;
+        float a = ((float)i - o) / sc, b = ((float)i + 1.0f - o) / sc, f;
         uint32_t k;
         if (b <= 0.0f || a >= (float)size) { map[i] = ~0u; wt[i] = 256; continue; }
         if (a < 0.0f) a = 0.0f;
@@ -763,26 +890,28 @@ static inline uint32_t mix(uint32_t a, uint32_t b, uint32_t w) {
  * letters, stair-stepped edges on the logo and the highlight glow), and frame locks had to rebuild
  * mode pixels from already-scaled ones. NFS5_DIRECT_MENUS=1 brings that old way back (debug aid). */
 static void set_mode(uint32_t w, uint32_t h) {
-    float sx = (float)T.DW / (float)w, sy = (float)T.DH / (float)h, sc = sx < sy ? sx : sy;
-    float ox = ((float)T.DW - (float)w * sc) * 0.5f, oy = ((float)T.DH - (float)h * sc) * 0.5f;
+    float par = pixel_width();
+    float sx = (float)T.DW / par / (float)w, sy = (float)T.DH / (float)h, sc = sx < sy ? sx : sy, scx = sc * par;
+    float ox = ((float)T.DW - (float)w * scx) * 0.5f, oy = ((float)T.DH - (float)h * sc) * 0.5f;
     static int direct = -1;
     if (direct < 0) direct = getenv("NFS5_DIRECT_MENUS") != NULL;
-    T.W = w; T.H = h; T.shown = sc;
+    T.W = w; T.H = h; T.shown = sc; T.shownx = scx;
     rt_screen_w = w; rt_screen_h = h;
-    if ((sc != 1.0f || ox != 0.0f || oy != 0.0f) && !direct) {
-        gfx_target(w, h, sc, ox, oy);
-        T.PW = w; T.PH = h; T.sc = 1.0f; T.ox = T.oy = 0.0f;
+    /* a race that fills less than the display is still drawn at its size: full sharpness, one surface less */
+    if ((sc != 1.0f || scx != 1.0f || ox != 0.0f || oy != 0.0f) && !direct && !(thrash_screen_shapes && rt_race_display)) {
+        gfx_target(w, h, scx, sc, ox, oy);
+        T.PW = w; T.PH = h; T.sc = T.scx = 1.0f; T.ox = T.oy = 0.0f;
     } else {
-        gfx_target(0, 0, 1.0f, 0.0f, 0.0f);
-        T.PW = T.DW; T.PH = T.DH; T.sc = sc; T.ox = ox; T.oy = oy;
+        gfx_target(0, 0, 1.0f, 1.0f, 0.0f, 0.0f);
+        T.PW = T.DW; T.PH = T.DH; T.sc = sc; T.scx = scx; T.ox = ox; T.oy = oy;
     }
-    T.scaled = T.sc != 1.0f || T.ox != 0.0f || T.oy != 0.0f;
+    T.scaled = T.sc != 1.0f || T.scx != 1.0f || T.ox != 0.0f || T.oy != 0.0f;
     if (!T.xmap) {
         T.xmap = (uint32_t *)malloc(T.DW * sizeof *T.xmap); T.xw = (uint16_t *)malloc(T.DW * sizeof *T.xw);
         T.ymap = (uint32_t *)malloc(T.DH * sizeof *T.ymap); T.yw = (uint16_t *)malloc(T.DH * sizeof *T.yw);
     }
-    area_map(T.xmap, T.xw, T.PW, T.ox, w);
-    area_map(T.ymap, T.yw, T.PH, T.oy, h);
+    area_map(T.xmap, T.xw, T.PW, T.ox, T.scx, w);
+    area_map(T.ymap, T.yw, T.PH, T.oy, T.sc, h);
     T.shadow_ok = 0;
 }
 
@@ -799,8 +928,8 @@ static uint32_t do_lock(void) {
     uint32_t bpp = T.bits == 16 ? 2 : 4, n = T.W * T.H, i, x, y, *buf, t0 = plat_ticks_ms(), t_read = 0, t_conv = 0, n_same = 0;
     if (T.locked) rt_log("thrash: lock while locked");
     drain();
-    if (!T.lock_buf) T.lock_buf = galloc(T.DW * T.DH * 4);
-    if (!T.shadow) T.shadow = (uint8_t *)malloc((size_t)T.DW * T.DH * 4);
+    if (!T.lock_buf) T.lock_buf = galloc(T.LN * 4);
+    if (!T.shadow) T.shadow = (uint8_t *)malloc((size_t)T.LN * 4);
     if (!T.shadow_ok || T.shadow_bpp != bpp) {
         uint8_t *d = X86_PTR(T.lock_buf);
         buf = (uint32_t *)malloc((size_t)T.PW * T.PH * 4);
@@ -818,7 +947,7 @@ static uint32_t do_lock(void) {
         uint32_t *colx = (uint32_t *)malloc((size_t)T.W * 4), *sa = (uint32_t *)malloc((size_t)T.W * 4), *sb = (uint32_t *)malloc((size_t)T.W * 4);
         uint32_t sa_row = ~0u, sb_row = ~0u;
         for (x = 0; x < T.W; x++) {
-            uint32_t px = (uint32_t)(T.ox + ((float)x + 0.5f) * T.sc);
+            uint32_t px = (uint32_t)(T.ox + ((float)x + 0.5f) * T.scx);
             colx[x] = px >= T.PW ? T.PW - 1 : px;
         }
         /* Unscaled (the mode is the display's size, or drawn to a surface of its own): every display
@@ -1160,14 +1289,14 @@ API(setvideomode) {
     setup();
     drain();
     T.bits = depth == 1 ? 16 : depth == 2 ? 32 : depth;
-    if (mode < 1 || mode > 2) { rt_log("thrash: setvideomode(%d) not in the mode list", mode); RET(3, FAILURE); }
-    rt_race_display = mode == 1;
+    if (mode < 1 || mode >= (int32_t)T.nmodes) { rt_log("thrash: setvideomode(%d) not in the mode list", mode); RET(3, FAILURE); }
+    rt_race_display = mode != 2;
     {   uint32_t galloc_used(void), galloc_peak(void), galloc_top(void);
         rt_log("memory: guest heap %u MB in use, peak %u MB, highest address %u MB", galloc_used() >> 20, galloc_peak() >> 20, galloc_top() >> 20); }
     if (LD32(T.modes + 40 * (uint32_t)mode + 8) < T.bits) T.bits = 16;
     set_mode(LD32(T.modes + 40 * (uint32_t)mode), LD32(T.modes + 40 * (uint32_t)mode + 4));
     rt_log("thrash: setvideomode(%d, %u, %u) -> %ux%u, %u bit, shown at %.0fx%.0f", mode, ARG(1), depth, T.W, T.H, T.bits,
-           T.W * T.shown, T.H * T.shown);
+           T.W * T.shownx, T.H * T.shown);
     /* the DX7 driver's defaults after a mode change */
     T.st.tex = 0;
     T.cull = CULL_CCW;
@@ -1247,6 +1376,7 @@ API(pageflip) {
     if (T.locked) rt_log("thrash: pageflip while locked");
     flush_stats();
     autopilot_carlog();
+    if (thrash_screen_shapes) shape_sync();
     if (getenv("NFS5_SETTINGS") && flips_seen == (uint32_t)atoi(getenv("NFS5_SETTINGS"))) {     /* debug aid: the game's settings, by name */
         rt_log("setting measured: cpu %d MHz, video memory %u, card %u, depth %u, size %ux%u", (int32_t)LD32(0x5CE908u), LD32(0x619790u), LD32(0x6197B0u), LD32(0x61978Cu), LD32(0x619784u), LD32(0x619788u));
         uint32_t i;
@@ -1254,6 +1384,15 @@ API(pageflip) {
             uint32_t e = 0x5D1E1Cu + 12 * i, name = LD32(e + 8), var = LD32(e + 4);
             if (name < 0x5B0000u || name > 0x6D0000u || LD32(e) != i || !var) continue;
             rt_log("setting %02x %-24s %08x = %d (%08x)", i, (const char *)X86_PTR(name), var, (int32_t)LD32(var), LD32(var));
+        }
+    }
+    {   /* debug aid: NFS5_POKE=flip:address=value;... (hex but the flip) sets words of the game's, as a setting */
+        const char *q = getenv("NFS5_POKE");
+        while (q && *q) {
+            unsigned n, at, v;
+            if (sscanf(q, "%u:%x=%x", &n, &at, &v) == 3 && n == flips_seen) { rt_log("poke: %08x was %08x, now %08x", at, LD32(at), v); ST32(at, v); }
+            q = strchr(q, ';');
+            if (q) q++;
         }
     }
     if (getenv("NFS5_INPUTLOG") && flips_seen % 30 == 0) {      /* debug aid: the game's key table */
@@ -1398,7 +1537,7 @@ void thrash_drawtri(uint32_t a, uint32_t b, uint32_t c) { tri_culled(a, b, c); }
  * reading back a vertex just stored to the ring goes to L2 on the PPU (its L1 does not keep the lines
  * it stores to). */
 static void vctx_init(VCtx *k) {
-    k->scaled = T.scaled; k->ox = T.ox; k->oy = T.oy; k->sc = T.sc; k->bias = T.depth_bias; k->flat = T.flat;
+    k->scaled = T.scaled; k->ox = T.ox; k->oy = T.oy; k->sc = T.sc; k->scx = T.scx; k->bias = T.depth_bias; k->flat = T.flat;
     k->fz = k->fr = NULL; k->fz0 = 0;
     if (T.fog_alphas) { k->fog = 1; k->fz = fog_z_table(); k->fz0 = T.fog_table[0]; }
     else if (T.fog_mode && T.st.fog) { k->fog = 2; k->fr = fog_rhw_table(); }
@@ -1408,7 +1547,7 @@ static inline GfxVertex vertex_wf(const VCtx *k, const uint32_t *w, const float 
     GfxVertex o;
     float x = f[0], y = f[1], z = f[2];
     uint32_t w2 = w[2], w3 = w[3], w5 = w[5];
-    if (k->scaled) { x = k->ox + x * k->sc; y = k->oy + y * k->sc; }
+    if (k->scaled) { x = k->ox + x * k->scx; y = k->oy + y * k->sc; }
     if (k->bias != 0.0f) z += k->bias;
     o.x = x; o.y = y; o.z = z;
     memcpy(&o.rhw, &w[3], 4);           /* rhw, u, v as the words they are (no float on the way) */
@@ -1432,7 +1571,7 @@ static void vj_open(GfxVertex *v) {
     vj->fz_ea = (uint64_t)(uintptr_t)k->fz; vj->fr_ea = (uint64_t)(uintptr_t)k->fr;
     vj->bytes = 0; vj->nprim = 0; vj->tgen = vj_tgen;
     vj->flags = (k->scaled ? VJ_SCALED : 0) | (k->flat ? VJ_FLAT : 0) | (k->fog == 1 ? VJ_FOG_Z : k->fog == 2 ? VJ_FOG_RHW : 0);
-    vj->ox = k->ox; vj->oy = k->oy; vj->sc = k->sc; vj->bias = k->bias;
+    vj->ox = k->ox; vj->oy = k->oy; vj->sc = k->sc; vj->scx = k->scx; vj->bias = k->bias;
     vj->cull = R.cull; vj->fz0 = k->fz0;
 }
 
@@ -1442,7 +1581,7 @@ static int vj_same(void) {
     uint32_t fl = (k->scaled ? VJ_SCALED : 0) | (k->flat ? VJ_FLAT : 0) | (k->fog == 1 ? VJ_FOG_Z : k->fog == 2 ? VJ_FOG_RHW : 0);
     return vj->flags == fl && vj->cull == R.cull && vj->tgen == vj_tgen && vj->fz0 == k->fz0
         && vj->fz_ea == (uint64_t)(uintptr_t)k->fz && vj->fr_ea == (uint64_t)(uintptr_t)k->fr
-        && vj->ox == k->ox && vj->oy == k->oy && vj->sc == k->sc && vj->bias == k->bias;
+        && vj->ox == k->ox && vj->oy == k->oy && vj->sc == k->sc && vj->scx == k->scx && vj->bias == k->bias;
 }
 
 /* a primitive's room of nout vertices in the open job */

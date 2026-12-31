@@ -54,11 +54,14 @@ typedef struct GfxState {
  * first, then the lights on it, then the road surface with its markings, tested less-or-equal
  * against what the light wrote. That passes only where the two depths are exactly equal, which they
  * are not here, so the far road (the other cars' lights) showed the stripes on its markings. The
- * light only brightens the surface under it, whose own depth stays for the draws after it. */
+ * light only brightens the surface under it, whose own depth stays for the draws after it.
+ * This game's lights are such draws too, and with Graphics > Headlights on "projected" they are not additive: the
+ * light's picture multiplies the lit road (GFX_BLEND_MULTIPLY2X; seen on no other draw of a race). Left out of this at first,
+ * they showed the same stripes and dark wedges in front of the car (#10). */
 #define GFX_LIGHT_DEPTH_OFFSET 128
 #define GFX_LIGHT_DEPTH_SLOPE 2
 static inline int gfx_light_pass(const GfxState *s) {
-    return s->blend && s->blend_fn == GFX_BLEND_ADD && s->depth_test;
+    return s->blend && (s->blend_fn == GFX_BLEND_ADD || s->blend_fn == GFX_BLEND_MULTIPLY2X) && s->depth_test;
 }
 
 /* display: the size the game renders at (the native output) */
@@ -70,9 +73,9 @@ int gfx_stop(uint32_t ms);
 
 /* The surface drawn to. w = 0: the display (the default). Otherwise a w x h surface of its own
  * (a mode smaller than the display): viewport, clear, draw, read and write then use its
- * coordinates, and each present shows it scaled by sc at (ox, oy) on the display, filtered, with
+ * coordinates, and each present shows it scaled by scx across and sc down at (ox, oy) on the display, filtered, with
  * black around it. */
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy);
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy);
 
 void gfx_viewport(int x0, int y0, int x1, int y1);
 void gfx_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, int clear_depth);
@@ -106,7 +109,7 @@ void gfx_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1);   /* rows y
 /* PC reference build: the driver's calls go through the command capture first (gfxcap.c), which
  * hashes them in order for the deterministic check and then calls the renderer. */
 #ifdef GFX_CAPTURE
-void gfxcap_target(uint32_t w, uint32_t h, float sc, float ox, float oy);
+void gfxcap_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy);
 void gfxcap_viewport(int x0, int y0, int x1, int y1);
 void gfxcap_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, int clear_depth);
 void gfxcap_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n);

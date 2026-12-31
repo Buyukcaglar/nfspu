@@ -117,6 +117,19 @@ void x86_movs(Cpu *c, uint32_t size, int rep) {
 void x86_stos(Cpu *c, uint32_t size, int rep) {
     uint32_t step = DF ? (uint32_t)-(int32_t)size : size;
     if (!rep) { st(EDI, size, EAX); EDI += step; return; }
+    if (!DF && ECX > 8) {               /* a fill: the game's calloc and its scanner clear blocks of 64 KB with this */
+        const uint32_t v = size == 1 ? (EAX & 0xFF) * 0x01010101u : size == 2 ? (EAX & 0xFFFF) * 0x10001u : EAX, n = ECX * size;
+        uint8_t *d = X86_PTR(EDI);
+        if (v == (v & 0xFF) * 0x01010101u) memset(d, (int)(v & 0xFF), n);
+        else {
+            const uint32_t w = X86_LE32(v);
+            uint32_t i;
+            for (i = 0; i + 4 <= n; i += 4) memcpy(d + i, &w, 4);
+            for (; i < n; i++) d[i] = (uint8_t)(v >> 8 * (i & 3));
+        }
+        EDI += n; ECX = 0;
+        return;
+    }
     while (ECX) { st(EDI, size, EAX); EDI += step; ECX--; }
 }
 
@@ -137,6 +150,15 @@ void x86_scas(Cpu *c, uint32_t size, int rep) {
     uint32_t mask = size == 4 ? 0xFFFFFFFFu : ((1u << (size * 8)) - 1);
     uint32_t a = EAX & mask;
     if (!rep) { sub_flags(c, a, ld(EDI, size), size); EDI += step; return; }
+    if (size == 1 && !DF && rep != 1 && ECX) {      /* strlen, strchr */
+        const uint8_t *b = X86_PTR(EDI);
+        const uint32_t n = ECX;
+        uint32_t i = 0;
+        while (i < n - 1 && b[i] != a) i++;
+        sub_flags(c, a, b[i], 1);
+        i++; EDI += i; ECX = n - i;
+        return;
+    }
     while (ECX) {
         sub_flags(c, a, ld(EDI, size), size);
         EDI += step; ECX--;
@@ -147,6 +169,15 @@ void x86_scas(Cpu *c, uint32_t size, int rep) {
 void x86_cmps(Cpu *c, uint32_t size, int rep) {
     uint32_t step = DF ? (uint32_t)-(int32_t)size : size;
     if (!rep) { sub_flags(c, ld(ESI, size), ld(EDI, size), size); ESI += step; EDI += step; return; }
+    if (size == 1 && !DF && rep == 1 && ECX) {      /* the flags are the last comparison's */
+        const uint8_t *a = X86_PTR(ESI), *b = X86_PTR(EDI);
+        const uint32_t n = ECX;
+        uint32_t i = 0;
+        while (i < n - 1 && a[i] == b[i]) i++;
+        sub_flags(c, a[i], b[i], 1);
+        i++; ESI += i; EDI += i; ECX = n - i;
+        return;
+    }
     while (ECX) {
         sub_flags(c, ld(ESI, size), ld(EDI, size), size);
         ESI += step; EDI += step; ECX--;

@@ -33,6 +33,7 @@ extern const HleEntry hle_reg[];              /* win_reg.c */
 extern const HleEntry hle_dsound[];           /* sound/dsound.c */
 void dsound_pump(void);                       /* mix as far ahead as the device wants */
 void rt_game_tick(void);                      /* game rules the port applies (native.c): network races positional */
+void dsound_feed(void);                       /* from the host's audio thread: goes on mixing while the game cannot */
 void dsound_tick(uint64_t now_us);            /* dsound_pump at most every 10 ms (the scheduler's checks) */
 void rt_native_export(int thrash, const char *name, X86Fn fn);   /* export of the native renderer (1) or sound (0) module */
 
@@ -82,6 +83,7 @@ extern char g_guest_cwd[260];
 void rt_dump(Cpu *c);
 void rt_sched_dump(void);    /* every guest thread and its wait state, to the log */   /* registers, stack and recent functions to the log */
 void rt_log(const char *fmt, ...);
+void rt_cfg_save(const char *key, const char *val);   /* port.txt: sets the key's line (or adds one) and saves the file */
 void rt_log_open(const char *path);
 /* The port's own options (core.c): USER/port.txt, "key = value" lines, written with the defaults and
  * their explanations when missing. rt_cfg_str returns def when the key is absent. */

@@ -127,10 +127,27 @@ static int lan_find(const uint8_t *node) {
 
 static void ipx_deliver(const uint8_t *snode, uint16_t ssock, uint16_t dsock, const uint8_t *data, int n);
 
-static int ipx_link_open(Cpu *c) {
-    int p;
-    uint32_t ip;
+/* On Windows the link opens when a socket is first sent from, read or polled, not with the socket: at every start the
+ * game opens an IPX socket, asks its address and closes it again, only to see whether there is IPX, and an open port
+ * made the firewall ask about the program of a player who only races alone. The address has the port in it: until
+ * the link opens, a socket on 127.0.0.1, which the firewall does not mind, keeps the port (ipx_node). */
+#if defined(_WIN32)
+#define LINK_LATE 1
+#else
+#define LINK_LATE 0
+#endif
+static int g_kept = -1, g_kept_port;
+static void node_set(uint16_t port) {
+    uint32_t ip = pn_local_ip();
+    if (!ip) ip = 0x7F000001u;
+    g_node[0] = (uint8_t)(ip >> 24); g_node[1] = (uint8_t)(ip >> 16); g_node[2] = (uint8_t)(ip >> 8); g_node[3] = (uint8_t)ip;
+    g_node[4] = (uint8_t)(port >> 8); g_node[5] = (uint8_t)port;
+}
+static int ipx_link_open(void) {
+    static int failed;                   /* told, and not tried at every poll */
+    int p, first = 0;
     if (g_link >= 0) return 1;
+    if (LINK_LATE && failed) return 0;
 #if defined(__vita__)
     {   /* USER/port.txt adhoc = auto | on | off: auto uses ad-hoc when no access point is connected */
         const char *m = rt_cfg_str("adhoc", "auto");
@@ -144,21 +161,34 @@ static int ipx_link_open(Cpu *c) {
         if (want) rt_log("ipx: ad-hoc not available, using the LAN");
     }
 #endif
-    for (p = 0; p < IPX_PORTS; p++) {
+    if (g_kept >= 0) { pn_close(g_kept); g_kept = -1; first = g_kept_port - IPX_PORT0; }
+    for (p = first; p < first + IPX_PORTS; p++) {
         int s = pn_socket(0);
         if (s < 0) return 0;
-        if (pn_bind(s, 0, (uint16_t)(IPX_PORT0 + p), 0) == 0) { g_link = s; break; }
+        if (pn_bind(s, 0, (uint16_t)(IPX_PORT0 + p % IPX_PORTS), -1) == 0) { g_link = s; break; }
         pn_close(s);
     }
-    if (g_link < 0) { rt_log("ipx: no free UDP port in %d..%d", IPX_PORT0, IPX_PORT0 + IPX_PORTS - 1); return 0; }
+    p %= IPX_PORTS;
+    if (g_link < 0) { rt_log("ipx: no free UDP port in %d..%d", IPX_PORT0, IPX_PORT0 + IPX_PORTS - 1); failed = 1; return 0; }
     pn_broadcast(g_link);
-    ip = pn_local_ip();
-    if (!ip) ip = 0x7F000001u;
-    g_node[0] = (uint8_t)(ip >> 24); g_node[1] = (uint8_t)(ip >> 16); g_node[2] = (uint8_t)(ip >> 8); g_node[3] = (uint8_t)ip;
-    g_node[4] = (uint8_t)((IPX_PORT0 + p) >> 8); g_node[5] = (uint8_t)(IPX_PORT0 + p);
+    if (g_kept_port && g_kept_port != IPX_PORT0 + p) rt_log("ipx: UDP port %d was taken meanwhile", g_kept_port);
+    node_set((uint16_t)(IPX_PORT0 + p));
     rt_log("ipx: LAN link on UDP port %d, node %02x%02x%02x%02x%02x%02x", IPX_PORT0 + p,
            g_node[0], g_node[1], g_node[2], g_node[3], g_node[4], g_node[5]);
     return 1;
+}
+
+/* g_node for a socket's address, without opening the link where it opens late */
+static void ipx_node(void) {
+    int p;
+    if (!LINK_LATE) { ipx_link_open(); return; }
+    if (g_link >= 0 || g_kept >= 0) return;
+    for (p = 0; p < IPX_PORTS; p++) {
+        int s = pn_socket(0);
+        if (s < 0) return;
+        if (pn_bind(s, 0x7F000001u, (uint16_t)(IPX_PORT0 + p), -1) == 0) { g_kept = s; g_kept_port = IPX_PORT0 + p; node_set((uint16_t)g_kept_port); return; }
+        pn_close(s);
+    }
 }
 
 static int is_bcast(const uint8_t *n) { return (n[0] & n[1] & n[2] & n[3] & n[4] & n[5]) == 0xFF; }
@@ -167,7 +197,7 @@ static int is_bcast(const uint8_t *n) { return (n[0] & n[1] & n[2] & n[3] & n[4]
 static void ipx_link_send(const uint8_t *dnode, uint16_t dsock, uint16_t ssock, const uint8_t *data, int n) {
     uint8_t b[IPX_HDR + IPX_MAX];
     int k;
-    if (g_link < 0 || n > IPX_MAX) return;
+    if (!ipx_link_open() || n > IPX_MAX) return;
     memcpy(b, "N5IX", 4); b[4] = 1; b[5] = 4;
     memcpy(b + 6, dnode, 6); b[12] = (uint8_t)(dsock >> 8); b[13] = (uint8_t)dsock;
     memcpy(b + 14, g_node, 6); b[20] = (uint8_t)(ssock >> 8); b[21] = (uint8_t)ssock;
@@ -208,7 +238,7 @@ static void ipx_pump(void) {
     int n, k;
     uint32_t ip;
     uint16_t port;
-    if (g_link < 0) return;
+    if (!ipx_link_open()) return;
     if (g_adhoc) {
         uint8_t mac[6];
         for (k = 0; k < 256 && (n = pn_adhoc_recv(mac, b, sizeof b)) > 0; k++) {
@@ -287,7 +317,7 @@ API(socket) {
         if (g->host < 0) { seterr(pn_to_wsa()); RET(3, INVALID_SOCKET); }
         g->kind = type == SOCK_STREAM_ ? K_TCP : K_UDP;
     } else if (af == AF_IPX_ && type == SOCK_DGRAM_) {
-        if (!g_up || !ipx_link_open(c)) { seterr(WSAENETDOWN); RET(3, INVALID_SOCKET); }
+        if (!g_up || (!LINK_LATE && !ipx_link_open())) { seterr(WSAENETDOWN); RET(3, INVALID_SOCKET); }
         g->q = (IpxPkt *)calloc(QLEN, sizeof(IpxPkt));
         g->kind = K_IPX;
     } else {
@@ -336,7 +366,7 @@ API(getsockname) {
     GSock *g = gs(ARG(0));
     uint32_t ip; uint16_t port;
     if (!g) RET(3, SOCKET_ERROR);
-    if (g->kind == K_IPX) { put_sipx(ARG(1), ARG(2), g_node, g->ipx_sock); RET(3, 0); }
+    if (g->kind == K_IPX) { ipx_node(); put_sipx(ARG(1), ARG(2), g_node, g->ipx_sock); RET(3, 0); }
     if (pn_sockname(g->host, &ip, &port) < 0) { seterr(pn_to_wsa()); RET(3, SOCKET_ERROR); }
     if (!ip) ip = pn_local_ip();
     put_sin(ARG(1), ARG(2), ip, port);

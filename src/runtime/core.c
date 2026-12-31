@@ -348,6 +348,16 @@ static void prof_take(uint64_t frame_us) {
         smp_r += n;
     }
     if (!us) return;
+    {   /* NFS5_PROFSLOW=ms: a menu frame longer than that, function by function: samples with what it called, calls */
+        static int lim = -1;
+        if (lim < 0) { const char *e = getenv("NFS5_PROFSLOW"); lim = e ? atoi(e) : 0; }
+        if (lim > 0 && us > (uint32_t)lim * 1000u && !rt_race_frame()) {
+            rt_log("slow frame: %u ms", us / 1000u);
+            for (k = 0; k < PROF_N; k++)
+                if (prof_fr[k] >= 4 || prof_call[k] - prof_slow[k][3] >= 2000u)
+                    rt_log("slow %x %u %u", prof_key[k], prof_fr[k], prof_call[k] - prof_slow[k][3]);
+        }
+    }
     prof_slow_n += (uint32_t)slow;
     if (rt_race_frame() > 30) {
         const double ms = us / 1000.0;
@@ -428,9 +438,10 @@ void rt_prof_dump(void) {
 
 /* PS3, USER/pcs: where the game thread is at each pacing point of the race (2,000 a second, a normal build): the
  * routine just entered and the host return addresses above it. A long stretch without a call shows at the call after
- * it. Saved as USER/prof.csv: 32-bit words, PCS_W a sample (tools/ps3/pcs.py). */
+ * it. Saved as USER/prof.csv: 32-bit words, PCS_W a sample (tools/ps3/pcs.py). USER/pcsmenu (rt_pcs_on 2): the menus'
+ * frames of over 0.4 s instead, each saved as USER/pcsN.bin (what opening a page computes). */
 int rt_pcs_on;
-#define PCS_W 8u
+#define PCS_W 9u                       /* the last word: the time, in us; a sample stands for the time since the one before */
 #define PCS_N 160000u
 static uint32_t *pcs_buf, pcs_n;
 #if defined(__PPU__)
@@ -442,7 +453,8 @@ static __attribute__((noinline)) void pcs_take(uint32_t addr) {
     o = pcs_buf + PCS_W * pcs_n++;
     o[0] = addr;
     for (k = 1; k < PCS_W; k++) o[k] = 0;
-    for (k = 0; k < PCS_W && f; k++) {                  /* the back chain; a frame's return address is in its caller's */
+    o[PCS_W - 1] = (uint32_t)plat_ticks_us();
+    for (k = 0; k < PCS_W - 1 && f; k++) {                  /* the back chain; a frame's return address is in its caller's */
         f = (const uint64_t *)(uintptr_t)f[0];
         if (!f) break;
         if (k) o[k] = (uint32_t)f[2];
@@ -457,6 +469,17 @@ static int pcs_save(const char *path) {
     rt_log("pcs: %u samples saved", pcs_n);
     pcs_n = 0;
     return 1;
+}
+
+static void pcs_frame(uint32_t us) {    /* rt_pcs_on 2: at each frame's end */
+    static uint32_t k;
+    if (us > 400000u && k < 12 && !rt_race_frame()) {
+        char p[1200];
+        snprintf(p, sizeof p, "%s/pcs%u.bin", g_user_root[0] ? g_user_root : g_host_root, k++);
+        rt_log("pcs: a frame of %u ms, %s", us / 1000u, p);
+        pcs_save(p);
+    }
+    pcs_n = 0;
 }
 
 /* every function sampled or called in the measured race, to USER/prof.csv (with the frame records) */
@@ -656,6 +679,7 @@ void rt_frame_stat(uint64_t work_us, uint32_t vblanks) {
     if (vblanks) fs_vb[vblanks > 3 ? 3 : vblanks - 1]++;
     if (g_timers) prof_frame_end((uint32_t)work_us);
     if (g_prof) prof_take(work_us);
+    if (rt_pcs_on == 2) pcs_frame((uint32_t)work_us);
     if (rt_nat_ab[0]) {
         ab_sum[rt_nat_ab_old] += work_us; ab_n[rt_nat_ab_old]++;
         if (fs_n % 30u == 0) rt_nat_ab_old ^= 1;
@@ -726,7 +750,7 @@ void x86_trace_enter(Cpu *c, uint32_t addr) { X86_ENTER(addr); }
 void x86_enter_paced(Cpu *c, uint32_t addr) {
     x86_enter_all = 0;
     x86_trace_ring[++x86_trace_pos & (X86_TRACE_N - 1u)] = addr;
-    if (rt_pcs_on && rt_race_frame() && c == rt_running_cpu()) pcs_take(addr);
+    if (rt_pcs_on && (rt_pcs_on == 2 || rt_race_frame()) && c == rt_running_cpu()) pcs_take(addr);
     rt_preempt_point(c);
 }
 void rt_pacer(void *arg) {
@@ -766,6 +790,9 @@ static const char g_cfg_default[] =
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 2 or 4 samples. 2 costs next to no\n"
     "# frame rate in races, 4 costs 2 to 3 frames a second in the outside views; it starts off.\n"
     "antialias = 0\n"
+    "\n"
+    "# The TV's shape: 16:9 or 4:3. The game's menu has it too: options > graphics > settings > screen size.\n"
+    "aspect = 16:9\n"
     "\n"
     "# fliplate = 1 keeps races closest to 60 frames a second. 0 shows each picture up to 1/60 s sooner\n"
     "# after a button press, with more late frames in the heaviest parts.\n"
@@ -821,10 +848,17 @@ static const char g_cfg_default[] =
     "# button for each wheel button in order: cross, circle, square, triangle, l1, r1, l2, r2,\n"
     "# select, start, l3, r3, up, down, left, right or none). If the wheel does not centre by itself in\n"
     "# a race, wheel_own_spring = 0 lets the port work out that force instead of the wheel's driver.\n"
+    "# wheel_gears: an H-shifter, with the manual gearbox chosen in the game. auto knows Logitech's on a\n"
+    "# G29 or G923 (PlayStation version); for others give the shifter's wheel button numbers (from 0) for\n"
+    "# 1st, 2nd, ... and reverse last, such as 12, 13, 14, 15, 16, 17, 18; off = none.\n"
+    "# Between gears for a second is neutral.\n"
+    "# wheel_lights = 0 leaves the rev lights of a Logitech G27, G29 or G923 (PlayStation version) off.\n"
     "wheel_rotation = 0\n"
     "wheel_lock = 270\n"
     "wheel_force = 100\n"
     "wheel_invert = 0\n"
+    "wheel_gears = auto\n"
+    "wheel_lights = 1\n"
     "wheel_own_spring = 1\n"
 #endif
     "\n"
@@ -839,11 +873,11 @@ static const char g_cfg_default[] =
 #endif
     ;
 
-static struct { char key[32], val[64]; } g_cfg[32];
+static struct { char key[32], val[64]; } g_cfg[64];
 static int g_ncfg = -1;
 
 static void cfg_parse(const char *text) {
-    while (*text && g_ncfg < 32) {
+    while (*text && g_ncfg < 64) {
         const char *e = strchr(text, '\n'), *eq;
         size_t len = e ? (size_t)(e - text) : strlen(text);
         char line[128], *k, *v, *t;
@@ -934,6 +968,44 @@ const char *rt_cfg_str(const char *key, const char *def) {
     for (i = g_ncfg - 1; i >= 0; i--)
         if (!strcmp(g_cfg[i].key, key)) return g_cfg[i].val;
     return def;
+}
+
+/* For an option the game's own menu changes: the key's line gets the new value, or the file a new line
+ * at its end; the rest stays as it is. */
+void rt_cfg_save(const char *key, const char *val) {
+    char path[1200], *buf, *p, *hit = NULL, *hit_end = NULL;
+    size_t klen = strlen(key), n = 0;
+    FILE *f;
+    int i;
+    rt_cfg_str(key, NULL);              /* the file is loaded (and written, if there was none) */
+    for (i = g_ncfg - 1; i >= 0 && strcmp(g_cfg[i].key, key); i--) {}
+    if (i < 0 && g_ncfg < 64) { i = g_ncfg++; snprintf(g_cfg[i].key, sizeof g_cfg[0].key, "%s", key); }
+    if (i >= 0) snprintf(g_cfg[i].val, sizeof g_cfg[0].val, "%s", val);
+    snprintf(path, sizeof path, "%s/port.txt", g_user_root[0] ? g_user_root : g_host_root);
+    if (!(buf = (char *)malloc(65536 + 1))) return;
+    if ((f = fopen(path, "rb"))) {
+        n = fread(buf, 1, 65536, f);
+        i = fgetc(f) != EOF;
+        fclose(f);
+        if (i) { free(buf); rt_log("port.txt: too long, %s = %s not saved", key, val); return; }
+    }
+    buf[n] = 0;
+    for (p = buf; *p; ) {
+        char *e = strchr(p, '\n'), *k = p;
+        if (!e) e = p + strlen(p);
+        while (*k == ' ' || *k == '\t') k++;
+        if (!strncmp(k, key, klen)) {
+            k += klen;
+            while (*k == ' ' || *k == '\t') k++;
+            if (*k == '=') { hit = p; hit_end = e; if (e > p && e[-1] == '\r') hit_end--; }     /* the last one counts, as in rt_cfg_str */
+        }
+        p = *e ? e + 1 : e;
+    }
+    if (!(f = fopen(path, "wb"))) { free(buf); rt_log("port.txt: cannot be written, %s = %s not saved", key, val); return; }
+    if (hit) { fwrite(buf, 1, (size_t)(hit - buf), f); fprintf(f, "%s = %s", key, val); fwrite(hit_end, 1, (size_t)(buf + n - hit_end), f); }
+    else { fwrite(buf, 1, n, f); fprintf(f, "%s\n%s = %s\n", n && buf[n - 1] != '\n' ? "\n" : "", key, val); }
+    if (fclose(f)) rt_log("port.txt: writing %s = %s failed", key, val);
+    free(buf);
 }
 
 int rt_cfg_int(const char *key, int def) {

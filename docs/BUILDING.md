@@ -83,6 +83,10 @@ _work\build-pc\nfspu.exe _work\game
 | `NFS5_TEST_MOUSE` | scripted mouse clicks in the menus |
 | `NFS5_DET=1` | deterministic mode (a fixed clock) |
 | `NFS5_TEST_WHEEL`, `NFS5_TEST_WHEEL_NAME` | a virtual steering wheel or joystick |
+| `NFS5_FFSIM=file` | writes down the forces sent to the virtual wheel, for `tools/tests/ff_sim.py` |
+| `NFS5_SHAPES=1`, `NFS5_TV43=1` | the PS3's 16:9 / 4:3 option, and a console set to a 4:3 TV |
+| `NFS_LOOPBACK=1` | the network stays on 127.0.0.1 (no firewall question; two copies on one PC) |
+| `NFS5_POKE=flip:address=value;...` | sets words of the game's memory at a frame |
 | `--trace-api`, `--trace-net` | log every Windows call, or the network ones |
 
 ## 5. PS3
@@ -115,10 +119,10 @@ python -I tools/vita/build_vita.py --full               (also nfspu_full.vpk, wi
 ## 7. Release files
 
 ```
-python -I tools/release.py --version 1.0.3
+python -I tools/release.py --version 1.0.4
 ```
 
-It builds all three and writes the release files to `_work/release/v1.0.3`: the Windows zip, the PS3 PKG
+It builds all three and writes the release files to `_work/release/v1.0.4`: the Windows zip, the PS3 PKG
 and the Vita VPK, none with game data or the patch's files, with `SHA256SUMS.txt`.
 
 The PS3 version in the releases is built with `build_ps3.py --hot-gcc`: the translated code goes through a

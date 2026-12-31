@@ -81,6 +81,7 @@ int native_00536a60(Cpu *c) {               /* draw a text (ECX: the text; +4 it
 #define MARK 0x4000u
 uint32_t dinput_action_src(int slot);
 int dinput_action(int pad, int slot);
+void rt_input_tick(void);
 uint32_t dinput_joy_sources(uint32_t binding, int pad);
 static uint32_t g_saved[208];
 static uint8_t g_mark_pad[208];
@@ -109,6 +110,9 @@ int native_00412e70(Cpu *c) {
     }
     nfs5_00412e70_lifted(c);
     while (n--) ST32(BINDINGS + 4u * (uint32_t)list[n], g_saved[list[n]]);
+#if !defined(__PPU__) && !defined(__vita__)
+    rt_input_tick();                        /* dinput.c: an H-shifter, rev lights */
+#endif
     return 1;
 }
 

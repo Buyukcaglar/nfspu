@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.0.4 — 2026-12-31
+
+- All platforms: with projected headlights, night races no longer show stripes and dark wedges on the road in
+  front of the car (#10).
+- All platforms: the sound goes on while the game is held up, so films, such as those between the eras, stutter
+  less on a busy or slow system (#10; the stutter did not appear on our own machines).
+- PS3: option for a 4:3 picture without stretching, in options > graphics > settings > screen size, for races,
+  menus and films (#8). At 480 and 576 lines the 16:9 picture has the right proportions now too.
+- Wheels on Windows and PS3: road effects at half their strength, road grip twice as strong, so the first no
+  longer drowns the other forces (#7; not tried on a real wheel).
+- Windows: H-pattern shifters, found by itself on a Logitech G29 or G923 (PlayStation version), option
+  `wheel_gears`; rev lights on a Logitech G27, G29 or G923, option `wheel_lights` (#11; not tried on a real wheel).
+- Windows: `wheel_rotation` also works for wheels that Windows lists as joysticks.
+- Windows: the firewall no longer asks about the game at its start, only when a network game is hosted or searched.
+- PS3: menu pages open two to three times as fast. PS Vita: the race's small map shows the road.
+
+Notes: [docs/RELEASE_NOTES_v1.0.4.md](docs/RELEASE_NOTES_v1.0.4.md).
+
 ## v1.0.3 — 2026-12-25
 
 - All platforms: a wheel or controller no longer disappears from the Controllers menu after a race (#7).
