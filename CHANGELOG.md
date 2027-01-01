@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.0.6 — 2027-01-02
+
+- **Display settings had no effect in races** (#13, all
+  platforms): what you changed on the options' display page (speedometer, tachometer, map, translucency and the
+  rest) was saved for another screen size than the one the race looked up, so the race kept showing the
+  layout's defaults. On PS Vita this only happened with a `hud_size` above 110. Changes made before this version
+  have to be made once more.
+- **Picture size for TVs that hide the edges** (#12, PS3): tube
+  TVs cut off the edges of the picture, and with it the bottom row of the menus. Hold **L3 and R3** and press
+  the **D-pad**, in the menus or in a race: left and right change the width, up and down the height. The port
+  saves it (`picture_width` and `picture_height` in `USER/port.txt`, 70 to 100 percent). A 4:3 picture at 480 or
+  576 lines now starts at 90 percent.
+
+Notes: [docs/RELEASE_NOTES_v1.0.6.md](docs/RELEASE_NOTES_v1.0.6.md).
+
 ## v1.0.5 — 2027-01-01
 
 Windows only; the PS3 and PS Vita versions play as v1.0.4.

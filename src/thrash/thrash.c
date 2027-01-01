@@ -721,6 +721,11 @@ static void tex_free_all(void) {
 int thrash_screen_shapes;               /* the platform offers it */
 int gfx_tv43;                           /* the console is set to a 4:3 TV */
 static int shape43;                     /* 4:3 chosen */
+/* The picture's size in percent of the screen (#12): a tube TV hides its edges, by an amount of its own in each
+ * direction. port.txt picture_width and picture_height; auto = 90 for 4:3 at 480 or 576 lines, else the whole screen.
+ * dinput.c steps them while L3 and R3 are held; the next flip takes them over. */
+#define PICTURE_MIN 70
+static int pic_w, pic_h, pic_w_new, pic_h_new, pic_save;      /* 0 = auto */
 #define RES_W 0x657a48u                 /* the game's settings: the race's size and depth */
 #define RES_H 0x657a4cu
 #define RES_BPP 0x657a50u
@@ -735,7 +740,21 @@ static float pixel_width(void) {
     float tv = shape43 || gfx_tv43 ? 4.0f / 3.0f : 16.0f / 9.0f;
     return thrash_screen_shapes && sd_display() ? (float)T.DW / (float)T.DH / tv : 1.0f;
 }
+static float picture(int pct) {
+    return (float)(pct ? pct : sd_display() && (shape43 || gfx_tv43) ? 90 : 100) / 100.0f;
+}
+static int picture_cfg(const char *key) {
+    int n = atoi(rt_cfg_str(key, "auto"));
+    return n <= 0 ? 0 : n < PICTURE_MIN ? PICTURE_MIN : n > 100 ? 100 : n;
+}
+void thrash_picture_step(int dw, int dh) {
+    int w = (int)(picture(pic_w_new) * 100.0f + 0.5f) + dw, h = (int)(picture(pic_h_new) * 100.0f + 0.5f) + dh;
+    pic_w_new = w < PICTURE_MIN ? PICTURE_MIN : w > 100 ? 100 : w;
+    pic_h_new = h < PICTURE_MIN ? PICTURE_MIN : h > 100 ? 100 : h;
+}
+void thrash_picture_done(void) { pic_save = 1; }
 static void shapes_setup(void) {
+    pic_w = pic_w_new = picture_cfg("picture_width"); pic_h = pic_h_new = picture_cfg("picture_height");
     if (!sd_display() && T.DW * 3u <= T.DH * 4u) { thrash_screen_shapes = 0; return; }     /* a 4:3 display already */
     T.nmodes = 4;
     if (shape_w(0) * T.DH > T.LN) T.LN = shape_w(0) * T.DH;
@@ -760,6 +779,21 @@ void rt_size_send(uint32_t ecx) {       /* to the settings, as a race starts (0x
     if (thrash_screen_shapes && LD32(ecx) == SIZE_LIST_VT) ST32(ecx + LIST_CHOICE, (uint32_t)shape43);
 }
 static void set_mode(uint32_t w, uint32_t h);
+static void picture_sync(void) {
+    if (pic_w != pic_w_new || pic_h != pic_h_new) {
+        pic_w = pic_w_new; pic_h = pic_h_new;
+        drain();
+        set_mode(T.W, T.H);
+        viewport(T.vx, T.vy, T.vx + T.vw, T.vy + T.vh);
+    }
+    if (pic_save) {
+        char v[16];
+        pic_save = 0;
+        rt_log("thrash: picture %d x %d percent of the screen", pic_w, pic_h);
+        snprintf(v, sizeof v, "%d", pic_w); rt_cfg_save("picture_width", v);
+        snprintf(v, sizeof v, "%d", pic_h); rt_cfg_save("picture_height", v);
+    }
+}
 /* at every flip: port.txt's shape goes into the list and the settings, a new choice in the list into port.txt */
 static void shape_sync(void) {
     uint32_t w = LD32(RES_W), n;
@@ -892,8 +926,10 @@ static inline uint32_t mix(uint32_t a, uint32_t b, uint32_t w) {
 static void set_mode(uint32_t w, uint32_t h) {
     float par = pixel_width();
     float sx = (float)T.DW / par / (float)w, sy = (float)T.DH / (float)h, sc = sx < sy ? sx : sy, scx = sc * par;
-    float ox = ((float)T.DW - (float)w * scx) * 0.5f, oy = ((float)T.DH - (float)h * sc) * 0.5f;
+    if (thrash_screen_shapes) { sc *= picture(pic_h); scx *= picture(pic_w); }
+    float ox, oy;
     static int direct = -1;
+    ox = ((float)T.DW - (float)w * scx) * 0.5f; oy = ((float)T.DH - (float)h * sc) * 0.5f;
     if (direct < 0) direct = getenv("NFS5_DIRECT_MENUS") != NULL;
     T.W = w; T.H = h; T.shown = sc; T.shownx = scx;
     rt_screen_w = w; rt_screen_h = h;
@@ -1376,7 +1412,7 @@ API(pageflip) {
     if (T.locked) rt_log("thrash: pageflip while locked");
     flush_stats();
     autopilot_carlog();
-    if (thrash_screen_shapes) shape_sync();
+    if (thrash_screen_shapes) { picture_sync(); shape_sync(); }
     if (getenv("NFS5_SETTINGS") && flips_seen == (uint32_t)atoi(getenv("NFS5_SETTINGS"))) {     /* debug aid: the game's settings, by name */
         rt_log("setting measured: cpu %d MHz, video memory %u, card %u, depth %u, size %ux%u", (int32_t)LD32(0x5CE908u), LD32(0x619790u), LD32(0x6197B0u), LD32(0x61978Cu), LD32(0x619784u), LD32(0x619788u));
         uint32_t i;

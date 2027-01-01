@@ -20,6 +20,10 @@ Frames the port saved during races.
 
 ## Versions
 
+- **v1.0.6**, 2027-01-02: changes on the display options page reach the race (#13); adjustable picture size on PS3 for
+  TVs that hide the edges (#12).
+  [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.6),
+  [notes](docs/RELEASE_NOTES_v1.0.6.md).
 - **v1.0.5**, 2027-01-01: wheel fixes on Windows: forces and pedals of PXN wheels and others that Windows lists as joysticks.
   [Release](https://github.com/Buyukcaglar/nfspu/releases/tag/v1.0.5),
   [notes](docs/RELEASE_NOTES_v1.0.5.md).
@@ -80,9 +84,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFSPU-v1.0.5-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFSPU-v1.0.5-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFSPU-v1.0.5-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFSPU-v1.0.6-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFSPU-v1.0.6-PS3-NFSPU0001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFSPU-v1.0.6-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 Every platform needs a **game folder**: the game's data with Verok's patch v1.0.6 unpacked over it.
 

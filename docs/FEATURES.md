@@ -1,6 +1,6 @@
 # Features
 
-What the port does on each platform, as of v1.0.5. The game program is Verok's patch v1.0.6, so
+What the port does on each platform, as of v1.0.6. The game program is Verok's patch v1.0.6, so
 everything the patch brings to the game (widescreen, its fixes) is Verok's work and comes with it.
 
 ## Picture
@@ -17,6 +17,8 @@ everything the patch brings to the game (widescreen, its fixes) is Verok's work 
 - **4:3 TVs (PS3):** options > graphics > settings > screen size chooses 16:9 or 4:3 (also `aspect` in
   `port.txt`). With 480 or 576 lines, 4:3 fills a 4:3 TV in races, menus and films, without stretching; with
   720 or 1080 lines it is the middle of the picture.
+- **Picture size (PS3):** for a TV that hides its edges, hold L3 and R3 and press the D-pad: left and right change the
+  width, up and down the height (also `picture_width` and `picture_height` in `port.txt`, 70 to 100 percent).
 - **Graphics settings:** the game's own hardware test sees a fast machine and picks its top class: car
   detail, chrome, effects, sky, lens flare and view distance at their highest.
 - **Renderer:** the game's THRASH driver is replaced by a native one (OpenGL 2.1, RSX, GXM). Whatever

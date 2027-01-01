@@ -1,7 +1,7 @@
-Need for Speed: Porsche Unleashed - native PlayStation 3 port, v1.0.5
+Need for Speed: Porsche Unleashed - native PlayStation 3 port, v1.0.6
 https://github.com/Buyukcaglar/nfspu
 
-NFSPU-v1.0.5-PS3-NFSPU0001-nodata.pkg is the program only. It is translated from Verok's unofficial
+NFSPU-v1.0.6-PS3-NFSPU0001-nodata.pkg is the program only. It is translated from Verok's unofficial
 patch v1.0.6 for the game; Verok is the patch's original author and owner (USRDIR/LICENSES/NOTICE.md).
 It contains none of the game's data and none of the patch's files: you need your own copy of Need for
 Speed: Porsche Unleashed / Porsche 2000 (a PC disc) and Verok's patch v1.0.6 (nfs5verok106.zip).
@@ -43,6 +43,8 @@ example webMAN's, or a USB stick and a file manager).
      56-59 fps, depending on the camera view (test race; the bumper view is the fastest).
    - 4:3 TV: choose 4:3 in options > graphics > settings > screen size (or aspect = 4:3 in
      USER/port.txt). Races, menus and films then have the right proportions on it.
+   - If the TV cuts off the edges of the picture: hold L3 and R3 and press the D-pad. Left and right
+     change the width, up and down the height (picture_width and picture_height in USER/port.txt).
    - Saves and the log (nfspu.log) are in /dev_hdd0/game/NFSPU0001/USRDIR/USER.
    - Network play: LAN games find every PC, PS3 and PS Vita running this port on your network; a race
      with a console runs in the game's "positional" mode whatever the host picks.

@@ -357,6 +357,7 @@ static int fmt_index_of(Dev *d, int obj) {
     for (k = 0; k < d->nfmt; k++) if (d->fmt_obj[k] == obj) return (int)k;
     return -1;
 }
+static void picture_buttons(InputPad *p);
 
 /* Host key transitions to the game window as WM_KEYDOWN / WM_KEYUP, which is what the front end
  * and the movie player listen to. The pad also drives the menus that way: D-pad = arrows,
@@ -376,6 +377,7 @@ static void pump_key_msgs(void) {
     InputPad pad;
     while (input_key_msg(&dik, &down)) win_post_key(dik, down);
     input_poll(keys, &pad);
+    picture_buttons(&pad);
 #if PAD_EXTRA
     held_buttons(&pad);
 #endif
@@ -671,12 +673,38 @@ static void mouse_sample(void) {
 }
 
 static void rumble_state(void);
+/* PS3: the picture's size (thrash.c, #12). While L3 and R3 are held the D-pad changes it, a percent a step, and the
+ * game sees nothing of the pad. */
+extern int thrash_screen_shapes;
+void thrash_picture_step(int dw, int dh);
+void thrash_picture_done(void);
+static void picture_buttons(InputPad *p) {
+    static int on, changed;
+    static uint32_t next;
+    const uint32_t both = 1u << PAD_L3 | 1u << PAD_R3;
+    uint32_t b = p->buttons, now = plat_ticks_ms();
+    int dw, dh;
+    if (!thrash_screen_shapes) return;
+    if ((b & both) == both) on = 1;
+    if (!on) return;
+    if (!(b & both)) {                  /* both let go */
+        on = 0;
+        if (changed) thrash_picture_done();
+        changed = 0;
+        return;
+    }
+    dw = (int)(b >> PAD_RIGHT & 1) - (int)(b >> PAD_LEFT & 1); dh = (int)(b >> PAD_UP & 1) - (int)(b >> PAD_DOWN & 1);
+    if (!dw && !dh) next = now;
+    else if ((int32_t)(now - next) >= 0) { thrash_picture_step(dw, dh); changed = 1; next = now + 120; }
+    p->buttons = 0; p->lx = p->ly = p->rx = p->ry = 0; p->l2 = p->r2 = 0;
+}
 static uint32_t g_sampled_ms;
 static void sample(void) {
     uint8_t dik;
     int down, i, k;
     g_sampled_ms = plat_ticks_ms();
     input_poll(g_keys, &g_pad);
+    picture_buttons(&g_pad);
 #if PAD_EXTRA
     held_buttons(&g_pad);
 #endif

@@ -19,6 +19,9 @@ void x86_trace_enter(struct Cpu *c, unsigned int addr);   /* the same, as a func
 /* Hooks at the entry of guest functions: the list of screen sizes on the PS3 (thrash.c, #8; on the PC for tests).
  * The address is a constant at each entry, so only these functions have a call. Functions whose ECX is a parameter
  * hand it over; the r_ecx here lets the others compile. */
+/* The HUD's size as the menus and the race give it (native.c, #13). */
+void rt_hud_size(unsigned int esp);
+#define X86_ENTER_HUD(a) do { if (__builtin_constant_p(a) && (a) == 0x41e170u) rt_hud_size(r_esp); } while (0)
 #if !defined(__vita__)
 static const unsigned int r_ecx __attribute__((unused)) = 0;
 void rt_list_text(struct Cpu *c, unsigned int ecx);
@@ -28,9 +31,10 @@ void rt_size_send(unsigned int ecx);
         if (__builtin_constant_p(a) && (a) == 0x4b8b70u) { c->r[4] = r_esp; rt_list_text(c, r_ecx); } \
         if (__builtin_constant_p(a) && (a) == 0x4b8e00u) rt_list_load(r_ecx);               \
         if (__builtin_constant_p(a) && (a) == 0x4bc850u) rt_size_send(r_ecx);               \
+        X86_ENTER_HUD(a);                                                                   \
     } while (0)
 #else
-#define X86_ENTER_HOOK(a) ((void)0)
+#define X86_ENTER_HOOK(a) X86_ENTER_HUD(a)
 #endif
 /* The form for translated functions, whose ESP is a local. On the PS3 the entry is only a test of the
  * flag: a host thread sets it twice a millisecond (plat_ps3.c), which paces the scheduling points,

@@ -33,12 +33,24 @@ float hud_pointer_scale(void) {
     return h > (uint32_t)hud_lines() ? (float)hud_lines() / (float)h : 1.0f;
 }
 
+static uint32_t hud_width(uint32_t w, uint32_t h, int lines) { return (uint32_t)lround((double)w * lines / h); }
+
+/* The HUD's settings are kept for each screen size (savedata/<player>1.hud and 2.hud). The race asks for
+ * them while the HUD's size is in place, the options' display page with the race's real size: what was
+ * changed there went into an entry the race never read (#13). 0x41E170 takes the size, at ESP + 12. */
+void rt_hud_size(unsigned int esp) {
+    uint32_t w = LD32(esp + 12), h = LD32(esp + 16);
+    int lines = hud_lines();
+    if (h <= (uint32_t)lines) return;
+    ST32(esp + 12, hud_width(w, h, lines)); ST32(esp + 16, (uint32_t)lines);
+}
+
 static void hud_call(Cpu *c, void (*f)(Cpu *)) {
     int lines = hud_lines();
     uint32_t w = LD32(SCREEN_W), h = LD32(SCREEN_H);
     if (hud_real_w || h <= (uint32_t)lines) { f(c); return; }
     hud_real_w = w; hud_real_h = h;
-    ST32(SCREEN_W, (uint32_t)lround((double)w * lines / h)); ST32(SCREEN_H, (uint32_t)lines);
+    ST32(SCREEN_W, hud_width(w, h, lines)); ST32(SCREEN_H, (uint32_t)lines);
     f(c);
     ST32(SCREEN_W, hud_real_w); ST32(SCREEN_H, hud_real_h);
     hud_real_w = hud_real_h = 0;
