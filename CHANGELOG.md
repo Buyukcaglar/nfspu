@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.0.5 — 2027-01-01
+
+Windows only; the PS3 and PS Vita versions play as v1.0.4.
+
+- **Force feedback still pulling to one side on rough ground with a PXN V99**: the port sent the
+  game's square-shaped vibration as a triangle wave. PXN's wheels say they can play that, but their
+  Linux driver only ever sends them sine waves. The port now sends sine waves only.
+- **`wheel_effects = constant`** in `USER/port.txt`: if a wheel still pulls or feels wrong, the port
+  works all forces out itself and sends them as one.
+- **Gas and brake in the Controllers menu**: on wheels that Windows lists as joysticks, each pedal
+  also moved the other one's axis, so assigning one took the other's place. They are separate now. The
+  menu calls them "Axis Z" and "Axis z".
+
+Notes: [docs/RELEASE_NOTES_v1.0.5.md](docs/RELEASE_NOTES_v1.0.5.md).
+
 ## v1.0.4 — 2026-12-31
 
 - All platforms: with projected headlights, night races no longer show stripes and dark wedges on the road in

@@ -258,9 +258,12 @@ static int32_t axis_value(Dev *d, int a) {
     int trigger = a == 2 || a == 5;
     const InputPad *p = &g_pads[d->pad];
     /* a joystick's own axis (#22), where it is further out than the pad's; Z and Rz are the joystick's
-     * whole axis while the pad's trigger (or a pedal) is not pressed */
-    float j = p->jraw ? p->jaxis[a] / 32768.0f : 0.0f;
-    if (p->jraw && trigger && (a == 2 ? p->l2 : p->r2) <= 8) {
+     * whole axis while the pad's trigger is not pressed. Its axes that rest at one end also count as
+     * pedals (gas and brake on Y), but not on Z and Rz where it has those itself: with gas on axis 2 and
+     * brake on 5 each pedal moved both, and the Controllers screen bound the two to the same one (nfs4 #8) */
+    int own = p->jraw && a < p->jn;
+    float j = own ? p->jaxis[a] / 32768.0f : 0.0f;
+    if (p->jraw && trigger && (a == 2 ? (own ? p->pad_l2 : p->l2) : (own ? p->pad_r2 : p->r2)) <= 8) {
         trigger = 0;
         v = j;
         goto shaped;

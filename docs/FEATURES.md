@@ -1,6 +1,6 @@
 # Features
 
-What the port does on each platform, as of v1.0.4. The game program is Verok's patch v1.0.6, so
+What the port does on each platform, as of v1.0.5. The game program is Verok's patch v1.0.6, so
 everything the patch brings to the game (widescreen, its fixes) is Verok's work and comes with it.
 
 ## Picture
@@ -41,7 +41,7 @@ everything the patch brings to the game (widescreen, its fixes) is Verok's work 
 - **Steering wheels (Windows):** steering, separate or combined pedals and buttons are found by
   themselves; `wheel_steer`, `wheel_gas`, `wheel_brake` and `wheel_buttons` choose them by hand. The
   wheel's whole turn is the game's full lock, as in the original; `wheel_rotation` and `wheel_lock` keep
-  a wide driver setting instead. `wheel_force` (0-200%) and `wheel_invert`;
+  a wide driver setting instead. `wheel_force` (0-200%) and `wheel_invert`; `wheel_effects = constant` for a wheel that pulls to one side;
   `wheel_own_spring = 0` lets the port work out the centring force instead of the wheel's driver. Wheels and controllers show
   by their own names in the Controllers menu. Axes that read 0 until they first report (some wheels on
   Windows) are waited for, so the pedals are not taken as pressed.

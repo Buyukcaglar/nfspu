@@ -23,7 +23,9 @@ typedef struct InputPad {
     int8_t ext_pad[16];                 /* the pad button extra n works as until it is bound itself, -1 none */
     /* PC: a joystick that is not a wheel (a HOTAS, #22): its first six axes, as DirectInput's X, Y, Z, Rx, Ry, Rz */
     int jraw;                           /* jaxis[] is set */
+    int jn;                             /* how many of them it has */
     int16_t jaxis[6];                   /* -32768..32767 as the device reports them */
+    uint8_t pad_l2, pad_r2;             /* with jraw: l2, r2 of a controller alone, without the joystick's axes taken as pedals */
 } InputPad;
 
 /* The test key script's menu pointer steps (keyq.c): 1 and the position (0..1 across the screen) when
